@@ -11,43 +11,33 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kisisel.maruzkalma.ui.home.ActiveTimerFlow
-import kotlinx.coroutines.delay
+import com.kisisel.maruzkalma.timer.RunningFocusTimer
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
+import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 @Composable
 fun FocusTimerDialog(
-    flow: ActiveTimerFlow,
-    onDismiss: () -> Unit,
+    timer: RunningFocusTimer,
+    onTogglePause: () -> Unit,
+    onMinimize: () -> Unit,
+    onStop: () -> Unit,
     onCompleteClick: () -> Unit,
     onSkipClick: () -> Unit
 ) {
-    var remainingSeconds by remember(flow) { mutableIntStateOf(flow.durationMinutes * 60) }
-    var isPaused by remember(flow) { mutableStateOf(false) }
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
 
-    LaunchedEffect(flow, isPaused) {
-        while (!isPaused && remainingSeconds > 0) {
-            delay(1_000L)
-            remainingSeconds -= 1
-        }
-    }
-
-    val minutes = remainingSeconds / 60
-    val seconds = remainingSeconds % 60
-    val formattedTime = "%02d:%02d".format(minutes, seconds)
+    val remaining = timer.remainingSeconds.coerceAtLeast(0)
+    val formattedTime = "%02d:%02d".format(remaining / 60, remaining % 60)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onMinimize,
         title = {
-            Text(text = "Sadece Başla (${flow.durationMinutes} dk)")
+            Text(text = "Sadece Başla (${timer.durationMinutes} dk)")
         },
         text = {
             Column(
@@ -56,31 +46,34 @@ fun FocusTimerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = flow.task.title,
-                    style = MaterialTheme.typography.titleMedium
+                    text = timer.taskTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tactile.onSurface
                 )
-                if (!flow.task.smallestFirstStep.isNullOrBlank()) {
+                if (!timer.smallestFirstStep.isNullOrBlank()) {
                     Text(
-                        text = flow.task.smallestFirstStep,
+                        text = timer.smallestFirstStep,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = tactile.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = if (remainingSeconds == 0) "Süre doldu" else formattedTime,
+                    text = if (remaining == 0) "Süre doldu" else formattedTime,
                     style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    fontWeight = FontWeight.Bold,
+                    color = semantic.amberFill
                 )
                 Text(
-                    text = "Öncesi gerginlik: ${flow.preTensionScore}/10",
+                    text = "Öncesi gerginlik: ${timer.preTensionScore}/10",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = tactile.onSurfaceVariant
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (remainingSeconds > 0) {
-                        OutlinedButton(onClick = { isPaused = !isPaused }) {
-                            Text(if (isPaused) "Devam Et" else "Duraklat")
+                    if (remaining > 0) {
+                        OutlinedButton(onClick = onTogglePause) {
+                            Text(if (timer.isPaused) "Devam Et" else "Duraklat")
                         }
                     }
                     TextButton(onClick = onSkipClick) {
@@ -95,8 +88,13 @@ fun FocusTimerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Kapat")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onStop) {
+                    Text("Durdur")
+                }
+                TextButton(onClick = onMinimize) {
+                    Text("Küçült")
+                }
             }
         }
     )

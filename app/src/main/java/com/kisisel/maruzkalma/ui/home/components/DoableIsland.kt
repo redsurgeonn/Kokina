@@ -1,0 +1,241 @@
+package com.kisisel.maruzkalma.ui.home.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Battery2Bar
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kisisel.maruzkalma.timer.RunningFocusTimer
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
+import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
+
+sealed interface IslandBanner {
+    data class Completed(val text: String) : IslandBanner
+    data class Skipped(val showOffDayAction: Boolean) : IslandBanner
+    data object OffDayActivated : IslandBanner
+}
+
+@Composable
+fun DoableIsland(
+    minimizedTimer: RunningFocusTimer?,
+    banner: IslandBanner?,
+    onExpandTimer: () -> Unit,
+    onCompleteFromTimer: () -> Unit,
+    onEnableOffDayFromSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+
+    val isVisible = minimizedTimer != null || banner != null
+
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn() + expandVertically(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ),
+        exit = fadeOut() + shrinkVertically(),
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        val shape = RoundedCornerShape(16.dp)
+        val accentBorder = when {
+            minimizedTimer != null -> semantic.amberEdge
+            banner is IslandBanner.Completed -> semantic.amberEdge
+            banner is IslandBanner.OffDayActivated -> semantic.routinesEdge
+            else -> tactile.cardBorder
+        }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(top = 3.dp)
+                    .clip(shape)
+                    .background(accentBorder)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 3.dp)
+                    .clip(shape)
+                    .background(tactile.cardBackground)
+                    .border(1.5.dp, accentBorder, shape)
+                    .then(
+                        if (minimizedTimer != null) {
+                            Modifier.clickable(onClick = onExpandTimer)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                when {
+                    minimizedTimer != null -> {
+                        val timeText = formatTimer(minimizedTimer.remainingSeconds)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = null,
+                                tint = semantic.amberFill,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$timeText • ${minimizedTimer.taskTitle}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tactile.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(semantic.amberFill)
+                                .clickable(onClick = onCompleteFromTimer)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Tamamla",
+                                    tint = semantic.onAmber,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Bitir",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
+                            }
+                        }
+                    }
+
+                    banner is IslandBanner.Completed -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = semantic.amberFill,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = banner.text,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tactile.onSurface
+                            )
+                        }
+                    }
+
+                    banner is IslandBanner.Skipped -> {
+                        Text(
+                            text = "Pas kaydedildi",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurfaceVariant
+                        )
+                        if (banner.showOffDayAction) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(tactile.surfaceVariant)
+                                    .border(1.dp, tactile.cardBorder, RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onEnableOffDayFromSkip)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Battery2Bar,
+                                        contentDescription = null,
+                                        tint = semantic.routinesFill,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Off-Day",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tactile.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    banner is IslandBanner.OffDayActivated -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.Battery2Bar,
+                                contentDescription = null,
+                                tint = semantic.routinesFill,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Off-Day aktif • Hafif adımlar",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tactile.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatTimer(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    return "%02d:%02d".format(safe / 60, safe % 60)
+}

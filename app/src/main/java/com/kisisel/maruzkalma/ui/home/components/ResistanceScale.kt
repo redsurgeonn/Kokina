@@ -1,5 +1,6 @@
 package com.kisisel.maruzkalma.ui.home.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +56,7 @@ fun CircularResistanceBadge(
 ) {
     val bounded = score.coerceIn(1, 10)
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     val activeColor = resistanceColorFor(bounded)
     val inactiveColor = tactile.cardBorder
 
@@ -100,6 +103,7 @@ fun CircularResistanceDial(
 ) {
     val bounded = score.coerceIn(1, 10)
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     val activeColor = resistanceColorFor(bounded)
     val inactiveColor = tactile.cardBorder
 
@@ -117,13 +121,16 @@ fun CircularResistanceDial(
         Box(
             modifier = Modifier
                 .size(168.dp)
-                .pointerInput(Unit) {
+                .pointerInput(bounded) {
                     detectTapGestures { offset ->
                         val next = offsetToScore(offset, size.width.toFloat(), size.height.toFloat())
-                        onScoreChange(next)
+                        if (next != bounded) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onScoreChange(next)
+                        }
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(bounded) {
                     detectDragGestures { change, _ ->
                         change.consume()
                         val next = offsetToScore(
@@ -131,7 +138,10 @@ fun CircularResistanceDial(
                             size.width.toFloat(),
                             size.height.toFloat()
                         )
-                        onScoreChange(next)
+                        if (next != bounded) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onScoreChange(next)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center

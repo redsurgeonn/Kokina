@@ -1,5 +1,6 @@
 package com.kisisel.maruzkalma.ui.home
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
@@ -7,11 +8,18 @@ import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
+import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.score.ScoreCalculator
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
+import com.kisisel.maruzkalma.timer.FocusTimerService
+import com.kisisel.maruzkalma.timer.FocusTimerStateHolder
+import com.kisisel.maruzkalma.timer.RunningFocusTimer
+import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +39,8 @@ class HomeViewModel(
     private val currentDateKeyFlow = MutableStateFlow(DateKeyProvider.todayKey())
     private val selectedTabFlow = MutableStateFlow(HomeTab.TASKS)
     private val dialogStateFlow = MutableStateFlow(DialogState())
+    private val islandBannerFlow = MutableStateFlow<IslandBanner?>(null)
+    private var bannerJob: Job? = null
 
     private val todayLogsFlow = currentDateKeyFlow.flatMapLatest { dateKey ->
         repository.observeLogsForDate(dateKey)
@@ -54,6 +64,8 @@ class HomeViewModel(
         weeklyFocusTaskFlow,
         weeklyFocusScoresFlow,
         todayLogsFlow,
+        FocusTimerStateHolder.state,
+        islandBannerFlow,
         dialogStateFlow
     ) { values ->
         val dateKey = values[0] as String
@@ -66,7 +78,9 @@ class HomeViewModel(
         val focusRecentScores = values[5] as List<Int>
         @Suppress("UNCHECKED_CAST")
         val todayLogs = values[6] as List<TaskLogEntity>
-        val dialogs = values[7] as DialogState
+        val runningTimer = values[7] as RunningFocusTimer?
+        val islandBanner = values[8] as IslandBanner?
+        val dialogs = values[9] as DialogState
 
         val tasksById = allActiveTasks.associateBy { it.id }
         val todayScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
@@ -114,8 +128,9 @@ class HomeViewModel(
             pendingTasks = pending,
             todayHandledTasks = handled,
             hiddenHeavyTaskCount = hiddenCount,
+            runningTimer = runningTimer,
+            islandBanner = islandBanner,
             startFlow = dialogs.startFlow,
-            timerFlow = dialogs.timerFlow,
             completeFlow = dialogs.completeFlow,
             skipFlow = dialogs.skipFlow,
             editorFlow = dialogs.editorFlow,
@@ -145,6 +160,9 @@ class HomeViewModel(
     fun toggleOffDayMode(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setOffDayMode(enabled)
+            if (enabled) {
+                showIslandBanner(IslandBanner.OffDayActivated, 2_500L)
+            }
         }
     }
 
@@ -157,20 +175,20 @@ class HomeViewModel(
     }
 
     fun startTimerFromSheet(
+        context: Context,
         task: TaskEntity,
         preTensionScore: Int,
         durationMinutes: Int
     ) {
-        dialogStateFlow.update {
-            it.copy(
-                startFlow = null,
-                timerFlow = ActiveTimerFlow(
-                    task = task,
-                    preTensionScore = preTensionScore,
-                    durationMinutes = durationMinutes
-                )
-            )
-        }
+        dialogStateFlow.update { it.copy(startFlow = null) }
+        FocusTimerService.start(
+            context = context,
+            taskId = task.id,
+            taskTitle = task.title,
+            smallestFirstStep = task.smallestFirstStep,
+            preTensionScore = preTensionScore,
+            durationMinutes = durationMinutes
+        )
     }
 
     fun proceedWithoutTimerFromSheet(
@@ -189,33 +207,52 @@ class HomeViewModel(
         }
     }
 
-    fun finishTimerToComplete(timerFlow: ActiveTimerFlow) {
+    fun toggleTimerPause(context: Context) {
+        FocusTimerService.togglePause(context)
+    }
+
+    fun minimizeTimer() {
+        FocusTimerStateHolder.setMinimized(true)
+    }
+
+    fun expandTimer() {
+        FocusTimerStateHolder.setMinimized(false)
+    }
+
+    fun stopTimer(context: Context) {
+        FocusTimerService.stop(context)
+    }
+
+    fun finishTimerToComplete(context: Context, timer: RunningFocusTimer) {
+        FocusTimerService.stop(context)
+        val task = findTaskById(timer.taskId) ?: return
         dialogStateFlow.update {
             it.copy(
-                timerFlow = null,
                 completeFlow = ActiveCompleteFlow(
-                    task = timerFlow.task,
-                    preTensionFromStart = timerFlow.preTensionScore,
-                    usedTimerMinutes = timerFlow.durationMinutes
+                    task = task,
+                    preTensionFromStart = timer.preTensionScore,
+                    usedTimerMinutes = timer.durationMinutes
                 )
             )
         }
     }
 
-    fun finishTimerToSkip(timerFlow: ActiveTimerFlow) {
+    fun finishTimerToSkip(context: Context, timer: RunningFocusTimer) {
+        FocusTimerService.stop(context)
+        val task = findTaskById(timer.taskId) ?: return
         dialogStateFlow.update {
             it.copy(
-                timerFlow = null,
                 skipFlow = ActiveSkipFlow(
-                    task = timerFlow.task,
-                    preTensionFromStart = timerFlow.preTensionScore
+                    task = task,
+                    preTensionFromStart = timer.preTensionScore
                 )
             )
         }
     }
 
-    fun dismissTimerFlow() {
-        dialogStateFlow.update { it.copy(timerFlow = null) }
+    fun openCompleteFromNotification(context: Context) {
+        val timer = FocusTimerStateHolder.state.value ?: return
+        finishTimerToComplete(context, timer)
     }
 
     fun openDirectComplete(task: TaskEntity) {
@@ -248,7 +285,29 @@ class HomeViewModel(
                 dateKey = currentDateKeyFlow.value
             )
             dialogStateFlow.update { it.copy(completeFlow = null) }
-            showSnackbar("Adım kaydedildi.")
+
+            val earned = ScoreCalculator.scoreForLog(
+                log = TaskLogEntity(
+                    taskId = flow.task.id,
+                    taskTitleSnapshot = flow.task.title,
+                    taskTypeSnapshot = flow.task.type,
+                    dateKey = currentDateKeyFlow.value,
+                    status = LogStatus.COMPLETED,
+                    preTensionScore = preTensionScore,
+                    postDifficultyScore = postDifficultyScore,
+                    loggedAt = 0L
+                ),
+                tasksById = mapOf(flow.task.id to flow.task)
+            )
+            val islandText = when {
+                postDifficultyScore < preTensionScore -> {
+                    val diff = preTensionScore - postDifficultyScore
+                    "Önce $preTensionScore → Sonra $postDifficultyScore (-$diff) • +${earned}p"
+                }
+                preTensionScore >= 7 -> "Zorladı ama bitti • +${earned}p"
+                else -> "Tamamlandı • +${earned}p"
+            }
+            showIslandBanner(IslandBanner.Completed(islandText), 3_500L)
         }
     }
 
@@ -276,7 +335,10 @@ class HomeViewModel(
                 dateKey = currentDateKeyFlow.value
             )
             dialogStateFlow.update { it.copy(skipFlow = null) }
-            showSnackbar("Bugün pas geçildi; yargı yok, yarın temiz devam eder.")
+            showIslandBanner(
+                IslandBanner.Skipped(showOffDayAction = !uiState.value.isOffDayMode),
+                4_500L
+            )
         }
     }
 
@@ -341,13 +403,29 @@ class HomeViewModel(
         dialogStateFlow.update { it.copy(snackbarMessage = null) }
     }
 
+    private fun findTaskById(taskId: Long): TaskEntity? {
+        val current = uiState.value
+        if (current.weeklyFocusTask?.id == taskId) return current.weeklyFocusTask
+        current.pendingTasks.firstOrNull { it.id == taskId }?.let { return it }
+        current.todayHandledTasks.firstOrNull { it.task.id == taskId }?.let { return it.task }
+        return null
+    }
+
+    private fun showIslandBanner(banner: IslandBanner, durationMs: Long) {
+        bannerJob?.cancel()
+        islandBannerFlow.value = banner
+        bannerJob = viewModelScope.launch {
+            delay(durationMs)
+            islandBannerFlow.value = null
+        }
+    }
+
     private fun showSnackbar(message: String) {
         dialogStateFlow.update { it.copy(snackbarMessage = message) }
     }
 
     private data class DialogState(
         val startFlow: ActiveStartFlow? = null,
-        val timerFlow: ActiveTimerFlow? = null,
         val completeFlow: ActiveCompleteFlow? = null,
         val skipFlow: ActiveSkipFlow? = null,
         val editorFlow: ActiveEditorFlow? = null,

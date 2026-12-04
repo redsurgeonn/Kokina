@@ -1,6 +1,5 @@
 package com.kisisel.maruzkalma.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -10,13 +9,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import com.kisisel.maruzkalma.domain.model.AccentPalette
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+
+@Immutable
+data class DoableSemanticColors(
+    val tasksFill: Color,
+    val tasksEdge: Color,
+    val onTasks: Color,
+    val routinesFill: Color,
+    val routinesEdge: Color,
+    val onRoutines: Color,
+    val amberFill: Color,
+    val amberEdge: Color,
+    val onAmber: Color
+)
 
 @Immutable
 data class TactileColors(
     val isDark: Boolean,
-    val isAmoled: Boolean,
     val background: Color,
     val cardBackground: Color,
     val cardBorder: Color,
@@ -31,44 +41,111 @@ data class TactileColors(
     val mutedEdge: Color
 )
 
+val LocalSemanticColors = staticCompositionLocalOf {
+    DoableSemanticColors(
+        tasksFill = TasksBlueDarkFill,
+        tasksEdge = TasksBlueDarkEdge,
+        onTasks = TasksBlueDarkOn,
+        routinesFill = RoutinesEmeraldDarkFill,
+        routinesEdge = RoutinesEmeraldDarkEdge,
+        onRoutines = RoutinesEmeraldDarkOn,
+        amberFill = AmberDarkFill,
+        amberEdge = AmberDarkEdge,
+        onAmber = AmberDarkOn
+    )
+}
+
 val LocalTactileColors = staticCompositionLocalOf {
     TactileColors(
         isDark = true,
-        isAmoled = true,
-        background = AmoledBackground,
-        cardBackground = AmoledCard,
-        cardBorder = AmoledCardBorder,
-        cardEdge = AmoledCardEdge,
-        surfaceVariant = AmoledSurfaceVariant,
-        onSurface = AmoledOnSurface,
-        onSurfaceVariant = AmoledOnSurfaceVariant,
-        accentFill = EmeraldAccent.fill,
-        accentEdge = EmeraldAccent.edge,
-        onAccent = EmeraldAccent.onAccent,
-        mutedFill = AmoledSurfaceVariant,
-        mutedEdge = AmoledCardEdge
+        background = DarkBackground,
+        cardBackground = DarkCard,
+        cardBorder = DarkCardBorder,
+        cardEdge = DarkCardEdge,
+        surfaceVariant = DarkSurfaceVariant,
+        onSurface = DarkOnSurface,
+        onSurfaceVariant = DarkOnSurfaceVariant,
+        accentFill = TasksBlueDarkFill,
+        accentEdge = TasksBlueDarkEdge,
+        onAccent = TasksBlueDarkOn,
+        mutedFill = DarkSurfaceVariant,
+        mutedEdge = DarkCardEdge
     )
 }
 
 @Composable
 fun MaruzKalmaTheme(
-    themeMode: ThemeMode = ThemeMode.AMOLED,
-    accentPalette: AccentPalette = AccentPalette.EMERALD,
+    themeMode: ThemeMode = ThemeMode.DARK,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val useDark = when (themeMode) {
-        ThemeMode.AMOLED, ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> systemDark
+    val useDark = themeMode == ThemeMode.DARK
+
+    val semantic = if (useDark) {
+        DoableSemanticColors(
+            tasksFill = TasksBlueDarkFill,
+            tasksEdge = TasksBlueDarkEdge,
+            onTasks = TasksBlueDarkOn,
+            routinesFill = RoutinesEmeraldDarkFill,
+            routinesEdge = RoutinesEmeraldDarkEdge,
+            onRoutines = RoutinesEmeraldDarkOn,
+            amberFill = AmberDarkFill,
+            amberEdge = AmberDarkEdge,
+            onAmber = AmberDarkOn
+        )
+    } else {
+        DoableSemanticColors(
+            tasksFill = TasksBlueLightFill,
+            tasksEdge = TasksBlueLightEdge,
+            onTasks = TasksBlueLightOn,
+            routinesFill = RoutinesEmeraldLightFill,
+            routinesEdge = RoutinesEmeraldLightEdge,
+            onRoutines = RoutinesEmeraldLightOn,
+            amberFill = AmberLightFill,
+            amberEdge = AmberLightEdge,
+            onAmber = AmberLightOn
+        )
     }
-    val useAmoled = themeMode == ThemeMode.AMOLED
-    val accent = accentColorsFor(accentPalette)
 
-    val tactile = buildTactileColors(useDark = useDark, useAmoled = useAmoled, accent = accent)
-    val materialScheme = buildMaterialScheme(tactile = tactile, accent = accent)
+    val tactile = if (useDark) {
+        TactileColors(
+            isDark = true,
+            background = DarkBackground,
+            cardBackground = DarkCard,
+            cardBorder = DarkCardBorder,
+            cardEdge = DarkCardEdge,
+            surfaceVariant = DarkSurfaceVariant,
+            onSurface = DarkOnSurface,
+            onSurfaceVariant = DarkOnSurfaceVariant,
+            accentFill = semantic.tasksFill,
+            accentEdge = semantic.tasksEdge,
+            onAccent = semantic.onTasks,
+            mutedFill = DarkSurfaceVariant,
+            mutedEdge = DarkCardEdge
+        )
+    } else {
+        TactileColors(
+            isDark = false,
+            background = LightBackground,
+            cardBackground = LightCard,
+            cardBorder = LightCardBorder,
+            cardEdge = LightCardEdge,
+            surfaceVariant = LightSurfaceVariant,
+            onSurface = LightOnSurface,
+            onSurfaceVariant = LightOnSurfaceVariant,
+            accentFill = semantic.tasksFill,
+            accentEdge = semantic.tasksEdge,
+            onAccent = semantic.onTasks,
+            mutedFill = LightSurfaceVariant,
+            mutedEdge = LightCardEdge
+        )
+    }
 
-    CompositionLocalProvider(LocalTactileColors provides tactile) {
+    val materialScheme = buildMaterialScheme(tactile = tactile, semantic = semantic)
+
+    CompositionLocalProvider(
+        LocalTactileColors provides tactile,
+        LocalSemanticColors provides semantic
+    ) {
         MaterialTheme(
             colorScheme = materialScheme,
             typography = CalmTypography,
@@ -77,89 +154,24 @@ fun MaruzKalmaTheme(
     }
 }
 
-private fun accentColorsFor(palette: AccentPalette): AccentColors = when (palette) {
-    AccentPalette.EMERALD -> EmeraldAccent
-    AccentPalette.COBALT -> CobaltAccent
-    AccentPalette.INDIGO -> IndigoAccent
-    AccentPalette.AMBER -> AmberAccent
-    AccentPalette.MONOCHROME -> MonochromeAccent
-}
-
-private fun buildTactileColors(
-    useDark: Boolean,
-    useAmoled: Boolean,
-    accent: AccentColors
-): TactileColors {
-    return when {
-        !useDark -> TactileColors(
-            isDark = false,
-            isAmoled = false,
-            background = LightBackground,
-            cardBackground = LightCard,
-            cardBorder = LightCardBorder,
-            cardEdge = LightCardEdge,
-            surfaceVariant = LightSurfaceVariant,
-            onSurface = LightOnSurface,
-            onSurfaceVariant = LightOnSurfaceVariant,
-            accentFill = accent.fill,
-            accentEdge = accent.edge,
-            onAccent = accent.onAccent,
-            mutedFill = LightSurfaceVariant,
-            mutedEdge = LightCardEdge
-        )
-        useAmoled -> TactileColors(
-            isDark = true,
-            isAmoled = true,
-            background = AmoledBackground,
-            cardBackground = AmoledCard,
-            cardBorder = AmoledCardBorder,
-            cardEdge = AmoledCardEdge,
-            surfaceVariant = AmoledSurfaceVariant,
-            onSurface = AmoledOnSurface,
-            onSurfaceVariant = AmoledOnSurfaceVariant,
-            accentFill = accent.fill,
-            accentEdge = accent.edge,
-            onAccent = accent.onAccent,
-            mutedFill = AmoledSurfaceVariant,
-            mutedEdge = AmoledCardEdge
-        )
-        else -> TactileColors(
-            isDark = true,
-            isAmoled = false,
-            background = SlateDarkBackground,
-            cardBackground = SlateDarkCard,
-            cardBorder = SlateDarkCardBorder,
-            cardEdge = SlateDarkCardEdge,
-            surfaceVariant = SlateDarkSurfaceVariant,
-            onSurface = SlateDarkOnSurface,
-            onSurfaceVariant = SlateDarkOnSurfaceVariant,
-            accentFill = accent.fill,
-            accentEdge = accent.edge,
-            onAccent = accent.onAccent,
-            mutedFill = SlateDarkSurfaceVariant,
-            mutedEdge = SlateDarkCardEdge
-        )
-    }
-}
-
 private fun buildMaterialScheme(
     tactile: TactileColors,
-    accent: AccentColors
+    semantic: DoableSemanticColors
 ): ColorScheme {
     return if (!tactile.isDark) {
         lightColorScheme(
-            primary = accent.fill,
-            onPrimary = accent.onAccent,
-            primaryContainer = accent.containerLight,
-            onPrimaryContainer = accent.onContainerLight,
-            secondary = accent.edge,
-            onSecondary = Color.White,
+            primary = semantic.tasksFill,
+            onPrimary = semantic.onTasks,
+            primaryContainer = Color(0xFFD6EEFC),
+            onPrimaryContainer = Color(0xFF0A304A),
+            secondary = semantic.routinesFill,
+            onSecondary = semantic.onRoutines,
             secondaryContainer = tactile.surfaceVariant,
             onSecondaryContainer = tactile.onSurface,
-            tertiary = accent.fill,
-            onTertiary = accent.onAccent,
-            tertiaryContainer = accent.containerLight,
-            onTertiaryContainer = accent.onContainerLight,
+            tertiary = semantic.amberFill,
+            onTertiary = semantic.onAmber,
+            tertiaryContainer = Color(0xFFFCE9C8),
+            onTertiaryContainer = Color(0xFF422802),
             background = tactile.background,
             onBackground = tactile.onSurface,
             surface = tactile.cardBackground,
@@ -175,18 +187,18 @@ private fun buildMaterialScheme(
         )
     } else {
         darkColorScheme(
-            primary = accent.fill,
-            onPrimary = accent.onAccent,
-            primaryContainer = accent.containerDark,
-            onPrimaryContainer = accent.onContainerDark,
-            secondary = accent.edge,
-            onSecondary = Color.White,
+            primary = semantic.tasksFill,
+            onPrimary = semantic.onTasks,
+            primaryContainer = Color(0xFF102E42),
+            onPrimaryContainer = Color(0xFFBAE2FC),
+            secondary = semantic.routinesFill,
+            onSecondary = semantic.onRoutines,
             secondaryContainer = tactile.surfaceVariant,
             onSecondaryContainer = tactile.onSurface,
-            tertiary = accent.fill,
-            onTertiary = accent.onAccent,
-            tertiaryContainer = accent.containerDark,
-            onTertiaryContainer = accent.onContainerDark,
+            tertiary = semantic.amberFill,
+            onTertiary = semantic.onAmber,
+            tertiaryContainer = Color(0xFF382707),
+            onTertiaryContainer = Color(0xFFFCD99B),
             background = tactile.background,
             onBackground = tactile.onSurface,
             surface = tactile.cardBackground,

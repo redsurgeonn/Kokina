@@ -49,6 +49,7 @@ import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 import java.util.Locale
 import kotlin.math.max
@@ -61,6 +62,7 @@ fun PerformanceScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
 
     Scaffold(
         containerColor = tactile.background,
@@ -101,7 +103,10 @@ fun PerformanceScreen(
                     options = PerformancePeriod.entries,
                     selected = state.selectedPeriod,
                     onSelect = viewModel::selectPeriod,
-                    labelProvider = { it.labelTr }
+                    labelProvider = { it.labelTr },
+                    activeFillProvider = { semantic.amberFill },
+                    activeEdgeProvider = { semantic.amberEdge },
+                    onActiveProvider = { semantic.onAmber }
                 )
             }
 
@@ -130,7 +135,7 @@ fun PerformanceScreen(
                                     text = "${summary.totalScore}",
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = tactile.accentFill
+                                    color = semantic.amberFill
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -159,7 +164,7 @@ fun PerformanceScreen(
                                     .fillMaxWidth(progress)
                                     .height(10.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(tactile.accentFill)
+                                    .background(semantic.amberFill)
                             )
                         }
 
@@ -279,14 +284,16 @@ fun PerformanceScreen(
                             }
                             TactileButton(
                                 onClick = { viewModel.adjustDailyTarget(25) },
-                                enabled = state.dailyTarget < 400,
+                                enabled = state.dailyTarget < 1000,
                                 variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = "Artır",
-                                    tint = tactile.onAccent
+                                    tint = semantic.onAmber
                                 )
                             }
                         }
@@ -303,6 +310,7 @@ private fun WeeklyBarChart(
     dailyTarget: Int
 ) {
     val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
     val maxVal = max(dailyTarget, rows.maxOfOrNull { it.totalScore } ?: 0).coerceAtLeast(100)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -331,8 +339,8 @@ private fun WeeklyBarChart(
                 val top = size.height - barHeight
                 val barColor = when {
                     row.totalScore == 0 -> tactile.surfaceVariant
-                    row.targetMet -> tactile.accentFill
-                    else -> tactile.accentFill.copy(alpha = 0.65f)
+                    row.targetMet -> semantic.amberFill
+                    else -> semantic.amberFill.copy(alpha = 0.6f)
                 }
 
                 drawRoundRect(
@@ -377,6 +385,7 @@ private fun WeeklyTableHeader() {
 @Composable
 private fun WeeklyTableRow(row: DailyPerformanceRow) {
     val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
     val prePost = if (row.avgPre != null && row.avgPost != null) {
         "${formatDecimal(row.avgPre)}→${formatDecimal(row.avgPost)}"
     } else {
@@ -399,7 +408,7 @@ private fun WeeklyTableRow(row: DailyPerformanceRow) {
             text = targetText,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Bold,
-            color = if (row.targetMet) tactile.accentFill else tactile.onSurfaceVariant,
+            color = if (row.targetMet) semantic.amberFill else tactile.onSurfaceVariant,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(0.9f)
         )

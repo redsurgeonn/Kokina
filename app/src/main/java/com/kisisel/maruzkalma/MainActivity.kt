@@ -1,12 +1,12 @@
 package com.kisisel.maruzkalma
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.timer.FocusTimerService
 import com.kisisel.maruzkalma.ui.home.HomeViewModel
 import com.kisisel.maruzkalma.ui.navigation.AppNavGraph
 import com.kisisel.maruzkalma.ui.navigation.HomeViewModelFactory
@@ -47,20 +48,14 @@ class MainActivity : ComponentActivity() {
             }
         )
 
+        handleTimerNotificationIntent(intent)
+
         setContent {
             val prefs by container.preferencesRepository.preferencesFlow
                 .collectAsStateWithLifecycle(initialValue = UserPreferences())
-            val systemDark = isSystemInDarkTheme()
-            val isDark = when (prefs.themeMode) {
-                ThemeMode.AMOLED, ThemeMode.DARK -> true
-                ThemeMode.LIGHT -> false
-                ThemeMode.SYSTEM -> systemDark
-            }
+            val isDark = prefs.themeMode == ThemeMode.DARK
 
-            MaruzKalmaTheme(
-                themeMode = prefs.themeMode,
-                accentPalette = prefs.accentPalette
-            ) {
+            MaruzKalmaTheme(themeMode = prefs.themeMode) {
                 val bgColor = MaterialTheme.colorScheme.background.toArgb()
                 SideEffect {
                     window.decorView.setBackgroundColor(bgColor)
@@ -80,6 +75,19 @@ class MainActivity : ComponentActivity() {
                     homeViewModel = homeViewModel
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleTimerNotificationIntent(intent)
+    }
+
+    private fun handleTimerNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(FocusTimerService.EXTRA_COMPLETE_FROM_NOTIFICATION, false) == true) {
+            intent.removeExtra(FocusTimerService.EXTRA_COMPLETE_FROM_NOTIFICATION)
+            homeViewModel.openCompleteFromNotification(this)
         }
     }
 }

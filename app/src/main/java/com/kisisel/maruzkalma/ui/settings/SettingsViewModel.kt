@@ -9,7 +9,6 @@ import com.kisisel.maruzkalma.data.backup.BackupManager
 import com.kisisel.maruzkalma.data.backup.BackupResult
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
-import com.kisisel.maruzkalma.domain.model.AccentPalette
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.worker.WorkScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +33,10 @@ class SettingsViewModel(
     ) { prefs, transient ->
         SettingsUiState(
             themeMode = prefs.themeMode,
-            accentPalette = prefs.accentPalette,
+            dailyScoreTarget = prefs.dailyScoreTarget,
+            weeklyScoreTarget = prefs.weeklyScoreTarget,
+            monthlyScoreTarget = prefs.monthlyScoreTarget,
+            yearlyScoreTarget = prefs.yearlyScoreTarget,
             dailyReminderEnabled = prefs.dailyReminderEnabled,
             dailyReminderHour = prefs.dailyReminderHour,
             dailyReminderMinute = prefs.dailyReminderMinute,
@@ -49,6 +51,35 @@ class SettingsViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState()
     )
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun setDailyTarget(value: Int) {
+        viewModelScope.launch { preferencesRepository.setDailyScoreTarget(value) }
+    }
+
+    fun setWeeklyTarget(value: Int) {
+        viewModelScope.launch { preferencesRepository.setWeeklyScoreTarget(value) }
+    }
+
+    fun setMonthlyTarget(value: Int) {
+        viewModelScope.launch { preferencesRepository.setMonthlyScoreTarget(value) }
+    }
+
+    fun setYearlyTarget(value: Int) {
+        viewModelScope.launch { preferencesRepository.setYearlyScoreTarget(value) }
+    }
+
+    fun resetTargetsToRecommended() {
+        viewModelScope.launch {
+            preferencesRepository.resetTargetsToRecommended()
+            showMessage("Hedefler önerilen değerlere sıfırlandı.")
+        }
+    }
 
     fun copyLast7DaysReport(onReadyToCopy: (String) -> Unit) {
         viewModelScope.launch {
@@ -96,18 +127,6 @@ class SettingsViewModel(
             transientState.update {
                 it.copy(isBusy = false, snackbarMessage = message)
             }
-        }
-    }
-
-    fun setThemeMode(mode: ThemeMode) {
-        viewModelScope.launch {
-            preferencesRepository.setThemeMode(mode)
-        }
-    }
-
-    fun setAccentPalette(palette: AccentPalette) {
-        viewModelScope.launch {
-            preferencesRepository.setAccentPalette(palette)
         }
     }
 

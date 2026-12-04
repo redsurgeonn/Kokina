@@ -75,7 +75,12 @@ private class DoableRemoteViewsFactory(
             }
             views.setTextViewText(R.id.widget_item_title, struck)
             views.setTextColor(R.id.widget_item_title, Color.parseColor("#88929B"))
-            views.setImageViewResource(R.id.widget_item_check, R.drawable.ic_widget_check_checked)
+            val checkedDrawable = if (taskType == TaskType.ONE_TIME) {
+                R.drawable.ic_widget_check_checked_tasks
+            } else {
+                R.drawable.ic_widget_check_checked_routines
+            }
+            views.setImageViewResource(R.id.widget_item_check, checkedDrawable)
         } else {
             views.setTextViewText(R.id.widget_item_title, row.task.title)
             views.setTextColor(R.id.widget_item_title, Color.parseColor("#EDF0F2"))

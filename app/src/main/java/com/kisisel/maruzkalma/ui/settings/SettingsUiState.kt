@@ -1,11 +1,14 @@
 package com.kisisel.maruzkalma.ui.settings
 
-import com.kisisel.maruzkalma.domain.model.AccentPalette
+import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 
 data class SettingsUiState(
-    val themeMode: ThemeMode = ThemeMode.AMOLED,
-    val accentPalette: AccentPalette = AccentPalette.EMERALD,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val dailyScoreTarget: Int = UserPreferences.RECOMMENDED_DAILY_TARGET,
+    val weeklyScoreTarget: Int = UserPreferences.RECOMMENDED_WEEKLY_TARGET,
+    val monthlyScoreTarget: Int = UserPreferences.RECOMMENDED_MONTHLY_TARGET,
+    val yearlyScoreTarget: Int = UserPreferences.RECOMMENDED_YEARLY_TARGET,
     val dailyReminderEnabled: Boolean = false,
     val dailyReminderHour: Int = 10,
     val dailyReminderMinute: Int = 0,

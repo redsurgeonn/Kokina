@@ -18,12 +18,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
+import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 @Composable
@@ -36,6 +39,12 @@ fun TaskCard(
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+
+    val (accentFill, accentEdge, onAccent) = when (task.type) {
+        TaskType.ONE_TIME -> Triple(semantic.tasksFill, semantic.tasksEdge, semantic.onTasks)
+        TaskType.DAILY_ROUTINE -> Triple(semantic.routinesFill, semantic.routinesEdge, semantic.onRoutines)
+    }
 
     TactileCard(
         onClick = onEditClick,
@@ -68,7 +77,7 @@ fun TaskCard(
                             Icon(
                                 imageVector = Icons.Outlined.Battery2Bar,
                                 contentDescription = "Off-Day Görevi",
-                                tint = tactile.accentFill,
+                                tint = semantic.routinesFill,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -96,13 +105,15 @@ fun TaskCard(
                 TactileButton(
                     onClick = onStartClick,
                     variant = TactileButtonVariant.ACCENT,
+                    accentFillOverride = accentFill,
+                    accentEdgeOverride = accentEdge,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                     modifier = Modifier.weight(1.3f)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PlayArrow,
                         contentDescription = null,
-                        tint = tactile.onAccent,
+                        tint = onAccent,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -110,7 +121,7 @@ fun TaskCard(
                         text = "Başla",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = tactile.onAccent
+                        color = onAccent
                     )
                 }
 

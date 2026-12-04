@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.4 — 2026-12-05
+Dördüncü sürüm (`versionCode = 4`, `versionName = "0.4"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Sadeleştirilmiş Tema & 3 Renkli Semantik Palet**: Tema seçimi `Karanlık` (AMOLED `#000000`) ve `Aydınlık` modlarına indirildi; **Görevler** için Mat Mavi, **Rutinler** için Olgun Zümrüt, **FAB / Odak / Performans** için Sıcak Kehribar semantik renkleri tanımlandı. Widget başlık ve tik ikonları da bu renklere uyarlandı.
+- **Bağımsız Performans Hedefleri**: DataStore ve Ayarlar ekranına Günlük (`150`), Haftalık (`850`), Aylık (`3500`) ve Yıllık (`40000`) bağımsız hedefler, tavsiye aralıkları ve **Önerilenlere Sıfırla** eklendi.
+- **Doable Island**: Ana ekranın üstünde `statusBarsPadding()` ile güvenli konumda açılıp kapanan yay animasyonlu canlı kapsül eklendi (beklenti ihlali özeti, pas sonrası tek tık Off-Day önerisi, küçültülmüş sayaç).
+- **Canlı Odak Sayacı Bildirimi (`FocusTimerService`)**: Android 14/15/16 `specialUse` Foreground Service ile uygulama dışına çıkılsa bile çalışan geri sayım bildirimi ("Tamamla" ve "Durdur" aksiyonları + desteklenen cihazlarda Live Updates / Promoted Ongoing desteği) eklendi.
+- **Dokunsal Geri Bildirim & Liste Animasyonları**: `CircularResistanceDial` kademe değişimlerinde ince tik, butonlarda dokunuş, tamamlamada onay titreşimi ve görev kartlarında `animateItem()` eklendi.
+
 ## v0.3 — 2026-12-05
 Üçüncü sürüm (`versionCode = 3`, `versionName = "0.3"`). Mevcut `v0.1` / `v0.2` verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
 

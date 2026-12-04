@@ -1,5 +1,6 @@
 package com.kisisel.maruzkalma.ui.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,10 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 @Composable
@@ -42,7 +46,7 @@ fun TactileCard(
     borderColor: Color = LocalTactileColors.current.cardBorder,
     edgeColor: Color = LocalTactileColors.current.cardEdge,
     cornerRadius: Dp = 18.dp,
-    edgeDepth: Dp = 4.dp,
+    edgeDepth: Dp = 3.5.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -101,20 +105,26 @@ fun TactileButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     variant: TactileButtonVariant = TactileButtonVariant.ACCENT,
+    accentFillOverride: Color? = null,
+    accentEdgeOverride: Color? = null,
     cornerRadius: Dp = 14.dp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit
 ) {
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
+    val resolvedAccentFill = accentFillOverride ?: tactile.accentFill
+    val resolvedAccentEdge = accentEdgeOverride ?: tactile.accentEdge
+
     val (fillColor, edgeColor, borderColor) = when (variant) {
         TactileButtonVariant.ACCENT -> Triple(
-            if (enabled) tactile.accentFill else tactile.mutedFill,
-            if (enabled) tactile.accentEdge else tactile.mutedEdge,
-            if (enabled) tactile.accentEdge else tactile.cardBorder
+            if (enabled) resolvedAccentFill else tactile.mutedFill,
+            if (enabled) resolvedAccentEdge else tactile.mutedEdge,
+            if (enabled) resolvedAccentEdge else tactile.cardBorder
         )
         TactileButtonVariant.SECONDARY -> Triple(
             tactile.mutedFill,
@@ -153,7 +163,10 @@ fun TactileButton(
                     enabled = enabled,
                     interactionSource = interactionSource,
                     indication = null,
-                    onClick = onClick
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onClick()
+                    }
                 )
                 .padding(contentPadding),
             contentAlignment = Alignment.Center
@@ -168,14 +181,64 @@ fun TactileButton(
 }
 
 @Composable
+fun TactileFab(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val semantic = LocalSemanticColors.current
+    val view = LocalView.current
+    val shape = RoundedCornerShape(16.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val edgeHeight = if (isPressed) 1.dp else 3.5.dp
+    val shiftY = if (isPressed) 2.5.dp else 0.dp
+
+    Box(modifier = modifier.size(width = 58.dp, height = 60.dp)) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(top = 3.5.dp)
+                .clip(shape)
+                .background(semantic.amberEdge)
+        )
+
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(bottom = edgeHeight)
+                .offset(y = shiftY)
+                .clip(shape)
+                .background(semantic.amberFill)
+                .border(1.5.dp, semantic.amberEdge, shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onClick()
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
 fun <T> TactileSegmentedControl(
     options: List<T>,
     selected: T,
     onSelect: (T) -> Unit,
     labelProvider: (T) -> String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeFillProvider: ((T) -> Color)? = null,
+    activeEdgeProvider: ((T) -> Color)? = null,
+    onActiveProvider: ((T) -> Color)? = null
 ) {
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     val outerShape = RoundedCornerShape(16.dp)
 
     Box(
@@ -193,6 +256,10 @@ fun <T> TactileSegmentedControl(
             options.forEach { option ->
                 val isSelected = option == selected
                 val itemShape = RoundedCornerShape(12.dp)
+                val activeFill = activeFillProvider?.invoke(option) ?: tactile.accentFill
+                val activeEdge = activeEdgeProvider?.invoke(option) ?: tactile.accentEdge
+                val onActive = onActiveProvider?.invoke(option) ?: tactile.onAccent
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -200,15 +267,18 @@ fun <T> TactileSegmentedControl(
                             if (isSelected) {
                                 Modifier
                                     .clip(itemShape)
-                                    .background(tactile.accentFill)
-                                    .border(1.5.dp, tactile.accentEdge, itemShape)
+                                    .background(activeFill)
+                                    .border(1.5.dp, activeEdge, itemShape)
                             } else {
                                 Modifier
                                     .clip(itemShape)
                                     .background(Color.Transparent)
                             }
                         )
-                        .clickable { onSelect(option) }
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onSelect(option)
+                        }
                         .padding(vertical = 10.dp, horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -216,7 +286,7 @@ fun <T> TactileSegmentedControl(
                         text = labelProvider(option),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) tactile.onAccent else tactile.onSurfaceVariant,
+                        color = if (isSelected) onActive else tactile.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

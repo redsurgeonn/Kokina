@@ -29,5 +29,6 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Android AppWidgets & RemoteViewsService
+# Android AppWidgets & RemoteViewsService & Foreground Service
 -keep class com.kisisel.maruzkalma.widget.** { *; }
+-keep class com.kisisel.maruzkalma.timer.** { *; }

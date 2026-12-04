@@ -9,7 +9,6 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.kisisel.maruzkalma.domain.model.AccentPalette
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -30,10 +29,19 @@ data class UserPreferences(
     val endOfDayNotificationEnabled: Boolean = false,
     val endOfDayNotificationHour: Int = 22,
     val endOfDayNotificationMinute: Int = 0,
-    val themeMode: ThemeMode = ThemeMode.AMOLED,
-    val accentPalette: AccentPalette = AccentPalette.EMERALD,
-    val dailyScoreTarget: Int = 150
-)
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val dailyScoreTarget: Int = RECOMMENDED_DAILY_TARGET,
+    val weeklyScoreTarget: Int = RECOMMENDED_WEEKLY_TARGET,
+    val monthlyScoreTarget: Int = RECOMMENDED_MONTHLY_TARGET,
+    val yearlyScoreTarget: Int = RECOMMENDED_YEARLY_TARGET
+) {
+    companion object {
+        const val RECOMMENDED_DAILY_TARGET = 150
+        const val RECOMMENDED_WEEKLY_TARGET = 850
+        const val RECOMMENDED_MONTHLY_TARGET = 3500
+        const val RECOMMENDED_YEARLY_TARGET = 40000
+    }
+}
 
 class UserPreferencesRepository(context: Context) {
     private val dataStore = context.applicationContext.userPreferencesDataStore
@@ -48,8 +56,10 @@ class UserPreferencesRepository(context: Context) {
         val END_OF_DAY_HOUR = intPreferencesKey("end_of_day_hour")
         val END_OF_DAY_MINUTE = intPreferencesKey("end_of_day_minute")
         val THEME_MODE = stringPreferencesKey("theme_mode")
-        val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         val DAILY_SCORE_TARGET = intPreferencesKey("daily_score_target")
+        val WEEKLY_SCORE_TARGET = intPreferencesKey("weekly_score_target")
+        val MONTHLY_SCORE_TARGET = intPreferencesKey("monthly_score_target")
+        val YEARLY_SCORE_TARGET = intPreferencesKey("yearly_score_target")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -71,8 +81,14 @@ class UserPreferencesRepository(context: Context) {
                 endOfDayNotificationHour = prefs[Keys.END_OF_DAY_HOUR] ?: 22,
                 endOfDayNotificationMinute = prefs[Keys.END_OF_DAY_MINUTE] ?: 0,
                 themeMode = ThemeMode.fromStoredName(prefs[Keys.THEME_MODE]),
-                accentPalette = AccentPalette.fromStoredName(prefs[Keys.ACCENT_PALETTE]),
-                dailyScoreTarget = (prefs[Keys.DAILY_SCORE_TARGET] ?: 150).coerceIn(50, 400)
+                dailyScoreTarget = (prefs[Keys.DAILY_SCORE_TARGET]
+                    ?: UserPreferences.RECOMMENDED_DAILY_TARGET).coerceIn(50, 1000),
+                weeklyScoreTarget = (prefs[Keys.WEEKLY_SCORE_TARGET]
+                    ?: UserPreferences.RECOMMENDED_WEEKLY_TARGET).coerceIn(100, 10000),
+                monthlyScoreTarget = (prefs[Keys.MONTHLY_SCORE_TARGET]
+                    ?: UserPreferences.RECOMMENDED_MONTHLY_TARGET).coerceIn(500, 50000),
+                yearlyScoreTarget = (prefs[Keys.YEARLY_SCORE_TARGET]
+                    ?: UserPreferences.RECOMMENDED_YEARLY_TARGET).coerceIn(1000, 500000)
             )
         }
 
@@ -112,15 +128,36 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
-    suspend fun setAccentPalette(palette: AccentPalette) {
+    suspend fun setDailyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
-            prefs[Keys.ACCENT_PALETTE] = palette.name
+            prefs[Keys.DAILY_SCORE_TARGET] = target.coerceIn(50, 1000)
         }
     }
 
-    suspend fun setDailyScoreTarget(target: Int) {
+    suspend fun setWeeklyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
-            prefs[Keys.DAILY_SCORE_TARGET] = target.coerceIn(50, 400)
+            prefs[Keys.WEEKLY_SCORE_TARGET] = target.coerceIn(100, 10000)
+        }
+    }
+
+    suspend fun setMonthlyScoreTarget(target: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MONTHLY_SCORE_TARGET] = target.coerceIn(500, 50000)
+        }
+    }
+
+    suspend fun setYearlyScoreTarget(target: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.YEARLY_SCORE_TARGET] = target.coerceIn(1000, 500000)
+        }
+    }
+
+    suspend fun resetTargetsToRecommended() {
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_SCORE_TARGET] = UserPreferences.RECOMMENDED_DAILY_TARGET
+            prefs[Keys.WEEKLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_WEEKLY_TARGET
+            prefs[Keys.MONTHLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_MONTHLY_TARGET
+            prefs[Keys.YEARLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_YEARLY_TARGET
         }
     }
 }

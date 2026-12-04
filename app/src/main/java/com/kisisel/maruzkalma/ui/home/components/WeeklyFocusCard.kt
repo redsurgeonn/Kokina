@@ -27,6 +27,7 @@ import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 @Composable
@@ -41,12 +42,13 @@ fun WeeklyFocusCard(
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
 
     TactileCard(
         onClick = onEditClick,
         modifier = modifier,
-        borderColor = tactile.accentEdge,
-        edgeColor = tactile.accentEdge
+        borderColor = semantic.amberEdge,
+        edgeColor = semantic.amberEdge
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -62,14 +64,14 @@ fun WeeklyFocusCard(
                     Icon(
                         imageVector = Icons.Outlined.CenterFocusStrong,
                         contentDescription = null,
-                        tint = tactile.accentFill,
+                        tint = semantic.amberFill,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = "Haftanın Odağı",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = tactile.accentFill
+                        color = semantic.amberFill
                     )
                 }
 
@@ -117,13 +119,15 @@ fun WeeklyFocusCard(
                     TactileButton(
                         onClick = onStartClick,
                         variant = TactileButtonVariant.ACCENT,
+                        accentFillOverride = semantic.amberFill,
+                        accentEdgeOverride = semantic.amberEdge,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                         modifier = Modifier.weight(1.3f)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PlayArrow,
                             contentDescription = null,
-                            tint = tactile.onAccent,
+                            tint = semantic.onAmber,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
@@ -131,7 +135,7 @@ fun WeeklyFocusCard(
                             text = "Başla",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = tactile.onAccent
+                            color = semantic.onAmber
                         )
                     }
 
@@ -175,7 +179,7 @@ fun WeeklyFocusCard(
                 Text(
                     text = statusLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = tactile.accentFill
+                    color = semantic.amberFill
                 )
             }
         }

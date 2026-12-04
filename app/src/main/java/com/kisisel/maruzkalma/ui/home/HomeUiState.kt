@@ -3,6 +3,8 @@ package com.kisisel.maruzkalma.ui.home
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.timer.RunningFocusTimer
+import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
 enum class HomeTab(val labelTr: String, val taskType: TaskType) {
     TASKS("Görevler", TaskType.ONE_TIME),
@@ -16,12 +18,6 @@ data class TodayHandledTask(
 
 data class ActiveStartFlow(
     val task: TaskEntity
-)
-
-data class ActiveTimerFlow(
-    val task: TaskEntity,
-    val preTensionScore: Int,
-    val durationMinutes: Int
 )
 
 data class ActiveCompleteFlow(
@@ -52,8 +48,9 @@ data class HomeUiState(
     val pendingTasks: List<TaskEntity> = emptyList(),
     val todayHandledTasks: List<TodayHandledTask> = emptyList(),
     val hiddenHeavyTaskCount: Int = 0,
+    val runningTimer: RunningFocusTimer? = null,
+    val islandBanner: IslandBanner? = null,
     val startFlow: ActiveStartFlow? = null,
-    val timerFlow: ActiveTimerFlow? = null,
     val completeFlow: ActiveCompleteFlow? = null,
     val skipFlow: ActiveSkipFlow? = null,
     val editorFlow: ActiveEditorFlow? = null,

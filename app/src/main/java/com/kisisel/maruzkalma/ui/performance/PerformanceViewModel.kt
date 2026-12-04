@@ -32,12 +32,17 @@ class PerformanceViewModel(
         val today = LocalDate.now()
         val tasksById = allTasks.associateBy { it.id }
         val dailyTarget = prefs.dailyScoreTarget
+        val periodTarget = when (period) {
+            PerformancePeriod.WEEKLY -> prefs.weeklyScoreTarget
+            PerformancePeriod.MONTHLY -> prefs.monthlyScoreTarget
+            PerformancePeriod.YEARLY -> prefs.yearlyScoreTarget
+        }
 
         val summary = ScoreCalculator.calculatePeriodSummary(
             period = period,
             allLogs = allLogs,
             tasksById = tasksById,
-            dailyTarget = dailyTarget,
+            periodTarget = periodTarget,
             today = today,
             weekOffset = weekOffset
         )
@@ -79,7 +84,7 @@ class PerformanceViewModel(
     }
 
     fun adjustDailyTarget(delta: Int) {
-        val next = (uiState.value.dailyTarget + delta).coerceIn(50, 400)
+        val next = (uiState.value.dailyTarget + delta).coerceIn(50, 1000)
         viewModelScope.launch {
             preferencesRepository.setDailyScoreTarget(next)
         }

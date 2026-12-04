@@ -63,7 +63,7 @@ object ScoreCalculator {
         period: PerformancePeriod,
         allLogs: List<TaskLogEntity>,
         tasksById: Map<Long, TaskEntity>,
-        dailyTarget: Int,
+        periodTarget: Int,
         today: LocalDate = LocalDate.now(),
         weekOffset: Int = 0
     ): PeriodSummary {
@@ -97,7 +97,7 @@ object ScoreCalculator {
         return PeriodSummary(
             period = period,
             totalScore = totalScore,
-            periodTarget = dailyTarget * period.targetDays,
+            periodTarget = periodTarget,
             dailyAverageScore = totalScore.toDouble() / divisorDays.toDouble(),
             completedCount = completedInRange.size,
             avgPreTension = if (preValues.isNotEmpty()) preValues.average() else null,

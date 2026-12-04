@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.widget.RemoteViews
@@ -29,6 +30,12 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
         appWidgetIds.forEach { appWidgetId ->
             val views = RemoteViews(context.packageName, R.layout.widget_doable_list)
             views.setTextViewText(R.id.widget_title, headerTitle)
+            val headerColor = if (taskType == TaskType.ONE_TIME) {
+                Color.parseColor("#2EA8F2")
+            } else {
+                Color.parseColor("#2EB872")
+            }
+            views.setTextColor(R.id.widget_title, headerColor)
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

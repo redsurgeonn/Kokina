@@ -8,14 +8,9 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,26 +20,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,15 +56,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.BuildConfig
-import com.kisisel.maruzkalma.domain.model.AccentPalette
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
+import com.kisisel.maruzkalma.ui.components.TactileButton
+import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
+import com.kisisel.maruzkalma.ui.components.TactileCard
+import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
+import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 import com.kisisel.maruzkalma.worker.NotificationHelper
 
 private enum class NotificationTarget {
@@ -79,19 +77,33 @@ private enum class NotificationTarget {
     END_OF_DAY
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class TargetEditKind(
+    val title: String,
+    val step: Int,
+    val hint: String
+) {
+    DAILY("Günlük Hedef", 25, "Önerilen: 100 – 200"),
+    WEEKLY("Haftalık Hedef", 50, "Önerilen: 600 – 1.100 • Off-Day paylı"),
+    MONTHLY("Aylık Hedef", 250, "Önerilen: 2.500 – 4.500"),
+    YEARLY("Yıllık Hedef", 1000, "Önerilen: 30.000 – 50.000")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingPermissionTarget by remember { mutableStateOf<NotificationTarget?>(null) }
     var editingTimeTarget by remember { mutableStateOf<NotificationTarget?>(null) }
+    var editingTargetKind by remember { mutableStateOf<TargetEditKind?>(null) }
 
     LaunchedEffect(state.snackbarMessage) {
         val message = state.snackbarMessage ?: return@LaunchedEffect
@@ -171,19 +183,28 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        containerColor = tactile.background,
         topBar = {
             TopAppBar(
-                title = { Text("Ayarlar") },
+                title = {
+                    Text(
+                        text = "Ayarlar",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tactile.onSurface
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Geri"
+                            contentDescription = "Geri",
+                            tint = tactile.onSurface
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = tactile.background
                 )
             )
         },
@@ -204,80 +225,70 @@ fun SettingsScreen(
 
             item(key = "appearance_section") {
                 SettingsSectionCard(
-                    title = "Görünüm ve Tema",
-                    subtitle = "Arka plan modunu ve sakin vurgu rengini anlık olarak değiştirebilirsin."
+                    title = "Görünüm",
+                    subtitle = "Yüksek kontrastlı karanlık (AMOLED) veya aydınlık modu seçebilirsin."
                 ) {
-                    Text(
-                        text = "Arka Plan Modu",
-                        style = MaterialTheme.typography.labelLarge
+                    TactileSegmentedControl(
+                        options = ThemeMode.entries,
+                        selected = state.themeMode,
+                        onSelect = viewModel::setThemeMode,
+                        labelProvider = { it.labelTr }
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = state.themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                                label = { Text(mode.labelTr) }
-                            )
-                        }
-                    }
+                }
+            }
 
-                    Text(
-                        text = "Vurgu Rengi",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(top = 4.dp)
+            item(key = "targets_section") {
+                SettingsSectionCard(
+                    title = "Performans Hedefleri",
+                    subtitle = "Her dönem bağımsızdır. Sayıya dokunarak doğrudan değer girebilir veya +/- ile ayarlayabilirsin."
+                ) {
+                    TargetEditorRow(
+                        label = TargetEditKind.DAILY.title,
+                        value = state.dailyScoreTarget,
+                        hint = TargetEditKind.DAILY.hint,
+                        onDecrease = { viewModel.setDailyTarget(state.dailyScoreTarget - TargetEditKind.DAILY.step) },
+                        onIncrease = { viewModel.setDailyTarget(state.dailyScoreTarget + TargetEditKind.DAILY.step) },
+                        onValueClick = { editingTargetKind = TargetEditKind.DAILY }
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    HorizontalDivider(color = tactile.cardBorder)
+                    TargetEditorRow(
+                        label = TargetEditKind.WEEKLY.title,
+                        value = state.weeklyScoreTarget,
+                        hint = TargetEditKind.WEEKLY.hint,
+                        onDecrease = { viewModel.setWeeklyTarget(state.weeklyScoreTarget - TargetEditKind.WEEKLY.step) },
+                        onIncrease = { viewModel.setWeeklyTarget(state.weeklyScoreTarget + TargetEditKind.WEEKLY.step) },
+                        onValueClick = { editingTargetKind = TargetEditKind.WEEKLY }
+                    )
+                    HorizontalDivider(color = tactile.cardBorder)
+                    TargetEditorRow(
+                        label = TargetEditKind.MONTHLY.title,
+                        value = state.monthlyScoreTarget,
+                        hint = TargetEditKind.MONTHLY.hint,
+                        onDecrease = { viewModel.setMonthlyTarget(state.monthlyScoreTarget - TargetEditKind.MONTHLY.step) },
+                        onIncrease = { viewModel.setMonthlyTarget(state.monthlyScoreTarget + TargetEditKind.MONTHLY.step) },
+                        onValueClick = { editingTargetKind = TargetEditKind.MONTHLY }
+                    )
+                    HorizontalDivider(color = tactile.cardBorder)
+                    TargetEditorRow(
+                        label = TargetEditKind.YEARLY.title,
+                        value = state.yearlyScoreTarget,
+                        hint = TargetEditKind.YEARLY.hint,
+                        onDecrease = { viewModel.setYearlyTarget(state.yearlyScoreTarget - TargetEditKind.YEARLY.step) },
+                        onIncrease = { viewModel.setYearlyTarget(state.yearlyScoreTarget + TargetEditKind.YEARLY.step) },
+                        onValueClick = { editingTargetKind = TargetEditKind.YEARLY }
+                    )
+
+                    TactileButton(
+                        onClick = viewModel::resetTargetsToRecommended,
+                        variant = TactileButtonVariant.GHOST,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        AccentPalette.entries.forEach { palette ->
-                            val isSelected = state.accentPalette == palette
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.clickable { viewModel.setAccentPalette(palette) }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(palette.previewHex))
-                                        .then(
-                                            if (isSelected) {
-                                                Modifier.border(
-                                                    width = 2.5.dp,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    shape = CircleShape
-                                                )
-                                            } else {
-                                                Modifier
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Check,
-                                            contentDescription = palette.labelTr,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = palette.labelTr,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Önerilenlere Sıfırla",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactile.onSurface
+                        )
                     }
                 }
             }
@@ -287,7 +298,7 @@ fun SettingsScreen(
                     title = "Yapay Zeka Analizine Hazırlık",
                     subtitle = "Son 7 günün tamamlananlarını, öncesi/sonrası beklenti ihlali farklarını ve pas geçme nedenlerini tek metin olarak panoya kopyalar."
                 ) {
-                    Button(
+                    TactileButton(
                         onClick = {
                             viewModel.copyLast7DaysReport { report ->
                                 copyTextToClipboard(
@@ -298,14 +309,23 @@ fun SettingsScreen(
                             }
                         },
                         enabled = !state.isBusy,
+                        variant = TactileButtonVariant.ACCENT,
+                        accentFillOverride = semantic.amberFill,
+                        accentEdgeOverride = semantic.amberEdge,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null
+                            contentDescription = null,
+                            tint = semantic.onAmber
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Son 7 Günü Kopyala")
+                        Text(
+                            text = "Son 7 Günü Kopyala",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = semantic.onAmber
+                        )
                     }
                 }
             }
@@ -319,37 +339,49 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilledTonalButton(
+                        TactileButton(
                             onClick = {
-                                val fileName = "maruz_kalma_yedek_${DateKeyProvider.todayKey()}.json"
+                                val fileName = "doable_yedek_${DateKeyProvider.todayKey()}.json"
                                 exportLauncher.launch(fileName)
                             },
                             enabled = !state.isBusy,
+                            variant = TactileButtonVariant.SECONDARY,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Upload,
-                                contentDescription = null
+                                contentDescription = null,
+                                tint = tactile.onSurface
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Yedekle")
+                            Text(
+                                text = "Yedekle",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactile.onSurface
+                            )
                         }
 
-                        OutlinedButton(
+                        TactileButton(
                             onClick = {
                                 importLauncher.launch(
                                     arrayOf("application/json", "text/plain", "*/*")
                                 )
                             },
                             enabled = !state.isBusy,
+                            variant = TactileButtonVariant.GHOST,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Download,
-                                contentDescription = null
+                                contentDescription = null,
+                                tint = tactile.onSurface
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Geri Yükle")
+                            Text(
+                                text = "Geri Yükle",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactile.onSurface
+                            )
                         }
                     }
                 }
@@ -358,7 +390,7 @@ fun SettingsScreen(
             item(key = "notifications_section") {
                 SettingsSectionCard(
                     title = "Sakin Bildirimler",
-                    subtitle = "Opsiyoneldir. Kırmızı uyarı veya baskı olmadan gün içinde yalnızca nazik bir hatırlatma gönderir."
+                    subtitle = "Opsiyoneldir. Gün içinde yalnızca nazik bir hatırlatma gönderir."
                 ) {
                     NotificationSettingRow(
                         title = "Günlük Görev Hatırlatması",
@@ -412,25 +444,87 @@ fun SettingsScreen(
                     title = "Gün Devri",
                     subtitle = "Pano her gece 00:00'dan sonra otomatik sıfırlanır. İstersen bugün tamamlanan tek seferlik görevleri şimdi arşivleyebilirsin."
                 ) {
-                    OutlinedButton(
+                    TactileButton(
                         onClick = viewModel::closeDayNow,
                         enabled = !state.isBusy,
+                        variant = TactileButtonVariant.GHOST,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Tamamlanan Tek Seferlikleri Şimdi Arşivle")
+                        Text(
+                            text = "Tamamlanan Tek Seferlikleri Şimdi Arşivle",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurface
+                        )
                     }
                 }
             }
 
             item(key = "app_version") {
                 Text(
-                    text = "Sürüm ${BuildConfig.VERSION_NAME} · Tamamen offline (${BuildConfig.APPLICATION_ID})",
+                    text = "Doable v${BuildConfig.VERSION_NAME} · Tamamen offline (${BuildConfig.APPLICATION_ID})",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = tactile.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
         }
+    }
+
+    editingTargetKind?.let { kind ->
+        val currentValue = when (kind) {
+            TargetEditKind.DAILY -> state.dailyScoreTarget
+            TargetEditKind.WEEKLY -> state.weeklyScoreTarget
+            TargetEditKind.MONTHLY -> state.monthlyScoreTarget
+            TargetEditKind.YEARLY -> state.yearlyScoreTarget
+        }
+        var inputText by remember(kind, currentValue) { mutableStateOf(currentValue.toString()) }
+
+        AlertDialog(
+            onDismissRequest = { editingTargetKind = null },
+            title = { Text(kind.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = kind.hint,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tactile.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { raw ->
+                            inputText = raw.filter { it.isDigit() }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = { Text("Puan hedefi") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsed = inputText.toIntOrNull()
+                        if (parsed != null) {
+                            when (kind) {
+                                TargetEditKind.DAILY -> viewModel.setDailyTarget(parsed)
+                                TargetEditKind.WEEKLY -> viewModel.setWeeklyTarget(parsed)
+                                TargetEditKind.MONTHLY -> viewModel.setMonthlyTarget(parsed)
+                                TargetEditKind.YEARLY -> viewModel.setYearlyTarget(parsed)
+                            }
+                        }
+                        editingTargetKind = null
+                    }
+                ) {
+                    Text("Kaydet")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTargetKind = null }) {
+                    Text("İptal")
+                }
+            }
+        )
     }
 
     pendingImportUri?.let { uri ->
@@ -516,30 +610,98 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun TargetEditorRow(
+    label: String,
+    value: Int,
+    hint: String,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    onValueClick: () -> Unit
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = tactile.onSurface
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelMedium,
+                color = tactile.onSurfaceVariant
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TactileButton(
+                onClick = onDecrease,
+                variant = TactileButtonVariant.SECONDARY,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Remove,
+                    contentDescription = "Azalt",
+                    tint = tactile.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Text(
+                text = "$value",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = semantic.amberFill,
+                modifier = Modifier
+                    .clickable(onClick = onValueClick)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            )
+
+            TactileButton(
+                onClick = onIncrease,
+                variant = TactileButtonVariant.SECONDARY,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = "Artır",
+                    tint = tactile.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsSectionCard(
     title: String,
     subtitle: String,
     content: @Composable () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    val tactile = LocalTactileColors.current
+    TactileCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = tactile.onSurface
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = tactile.onSurfaceVariant
             )
             content()
         }
@@ -554,13 +716,14 @@ private fun NotificationSettingRow(
     onCheckedChange: (Boolean) -> Unit,
     onTimeClick: () -> Unit
 ) {
+    val tactile = LocalTactileColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = tactile.onSurface)
             TextButton(
                 onClick = onTimeClick,
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)

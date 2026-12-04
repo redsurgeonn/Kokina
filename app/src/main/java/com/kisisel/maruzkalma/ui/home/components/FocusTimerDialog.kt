@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.timer.RunningFocusTimer
+import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
+import com.kisisel.maruzkalma.ui.components.FrogMood
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
@@ -58,6 +61,10 @@ fun FocusTimerDialog(
                         color = tactile.onSurfaceVariant
                     )
                 }
+                DoableFrogMascot(
+                    mood = FrogMood.FOCUSED,
+                    modifier = Modifier.size(56.dp)
+                )
                 Text(
                     text = if (remaining == 0) "Süre doldu" else formattedTime,
                     style = MaterialTheme.typography.displaySmall,

@@ -1,5 +1,13 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.5 — 2026-12-05
+Beşinci sürüm (`versionCode = 5`, `versionName = "0.5"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
+
+### Yenilikler ve Düzeltmeler
+- **Ayarlar -> Performans Hedefleri Layout Düzeltmesi**: `TactileButton` genişlik yayılımı düzeltildi; Günlük, Haftalık, Aylık, Yıllık hedef satırları sabit `40.dp` `-`/`+` butonları ve ortada dokunulabilir `76.dp` puan kutusuyla tek satırda taşmasız hizalandı.
+- **Yeni Zümrüt Kurbağa Uygulama İkonu**: Düz mat zümrüt (`#2EB872`) arka plan üzerinde `#121619` kurbağa siluetli yeni Adaptive Vector ikon ve Android 13+ `<monochrome>` katmanı eklendi.
+- **Canlı Kurbağa Maskotu (`DoableFrogMascot`)**: `CALM`, `PROUD`, `FOCUSED`, `SLEEPY` ve `EMPATHETIC` mimikleriyle **Doable Island**, **FocusTimerDialog**, **Boş/Tamamlanan Liste** ve **Performans Özeti** kartlarına entegre edildi.
+
 ## v0.4 — 2026-12-05
 Dördüncü sürüm (`versionCode = 4`, `versionName = "0.4"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
 

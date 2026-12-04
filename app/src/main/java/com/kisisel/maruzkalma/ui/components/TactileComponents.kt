@@ -142,7 +142,10 @@ fun TactileButton(
     val edgeHeight = if (pressed) 1.dp else 3.5.dp
     val shiftY = if (pressed) 2.5.dp else 0.dp
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier,
+        propagateMinConstraints = true
+    ) {
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -153,7 +156,6 @@ fun TactileButton(
 
         Box(
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(bottom = edgeHeight)
                 .offset(y = shiftY)
                 .clip(shape)

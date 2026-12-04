@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.domain.score.DailyPerformanceRow
 import com.kisisel.maruzkalma.domain.score.PerformancePeriod
+import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
+import com.kisisel.maruzkalma.ui.components.FrogMood
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
@@ -125,7 +128,7 @@ fun PerformanceScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Bottom
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${summary.period.labelTr} Toplam Puan",
                                     style = MaterialTheme.typography.labelLarge,
@@ -138,16 +141,25 @@ fun PerformanceScreen(
                                     color = semantic.amberFill
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Hedef: ${summary.periodTarget}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = tactile.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Günlük Ort. ${formatDecimal(summary.dailyAverageScore)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tactile.onSurface
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Hedef: ${summary.periodTarget}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Günlük Ort. ${formatDecimal(summary.dailyAverageScore)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurface
+                                    )
+                                }
+                                DoableFrogMascot(
+                                    mood = if (progress >= 1f) FrogMood.PROUD else FrogMood.CALM,
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
                         }
@@ -274,12 +286,14 @@ fun PerformanceScreen(
                                 onClick = { viewModel.adjustDailyTarget(-25) },
                                 enabled = state.dailyTarget > 50,
                                 variant = TactileButtonVariant.SECONDARY,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Remove,
                                     contentDescription = "Azalt",
-                                    tint = tactile.onSurface
+                                    tint = tactile.onSurface,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             TactileButton(
@@ -288,12 +302,14 @@ fun PerformanceScreen(
                                 variant = TactileButtonVariant.ACCENT,
                                 accentFillOverride = semantic.amberFill,
                                 accentEdgeOverride = semantic.amberEdge,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = "Artır",
-                                    tint = semantic.onAmber
+                                    tint = semantic.onAmber,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

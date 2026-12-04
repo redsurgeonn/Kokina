@@ -46,9 +46,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.domain.model.LogStatus
+import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
+import com.kisisel.maruzkalma.ui.components.FrogMood
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileFab
 import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
@@ -256,11 +259,12 @@ fun HomeScreen(
                     }
                 }
 
-                if (state.pendingTasks.isEmpty() && focusTask == null && state.todayHandledTasks.isEmpty()) {
+                if (state.pendingTasks.isEmpty() && focusTask == null) {
                     item(key = "empty_state") {
                         EmptyBoardState(
                             tab = state.selectedTab,
-                            isOffDayMode = state.isOffDayMode
+                            isOffDayMode = state.isOffDayMode,
+                            hasHandledToday = state.todayHandledTasks.isNotEmpty()
                         )
                     }
                 } else if (state.pendingTasks.isNotEmpty()) {
@@ -426,29 +430,38 @@ private fun HandledTaskRow(
 @Composable
 private fun EmptyBoardState(
     tab: HomeTab,
-    isOffDayMode: Boolean
+    isOffDayMode: Boolean,
+    hasHandledToday: Boolean
 ) {
     val tactile = LocalTactileColors.current
+    val mood = when {
+        hasHandledToday -> FrogMood.PROUD
+        isOffDayMode -> FrogMood.SLEEPY
+        else -> FrogMood.CALM
+    }
+    val message = when {
+        hasHandledToday -> "Bugünkü ${tab.labelTr.lowercase()} tamam, zihnin rahat."
+        isOffDayMode -> "Off-Day için işaretli adım yok; bugün dinlenebilir veya hafif bir adım ekleyebilirsin."
+        else -> "Bugün için sakin bir alan; + ile yeni ${if (tab == HomeTab.TASKS) "görev" else "rutin"} ekleyebilirsin."
+    }
+
     TactileCard {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = if (isOffDayMode) {
-                    "Off-Day için işaretli ${tab.labelTr.lowercase()} yok"
-                } else {
-                    "Bugün için sakin bir alan"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = tactile.onSurface
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            DoableFrogMascot(
+                mood = mood,
+                modifier = Modifier.size(72.dp)
             )
             Text(
-                text = if (isOffDayMode) {
-                    "Sağ alttan hafif bir adım ekleyebilir veya Off-Day modunu kapatabilirsin."
-                } else {
-                    "Sağ alttaki + butonundan yeni ${if (tab == HomeTab.TASKS) "görev" else "günlük rutin"} ekleyebilirsin."
-                },
+                text = message,
                 style = MaterialTheme.typography.bodyMedium,
-                color = tactile.onSurfaceVariant
+                color = tactile.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
         }
     }

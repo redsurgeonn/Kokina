@@ -22,8 +22,14 @@ import com.kisisel.maruzkalma.ui.home.HomeViewModel
 import com.kisisel.maruzkalma.ui.navigation.AppNavGraph
 import com.kisisel.maruzkalma.ui.navigation.HomeViewModelFactory
 import com.kisisel.maruzkalma.ui.theme.MaruzKalmaTheme
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 class MainActivity : ComponentActivity() {
+
+    private val _userLeaveEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val userLeaveEvents: SharedFlow<Unit> = _userLeaveEvents.asSharedFlow()
 
     private lateinit var homeViewModel: HomeViewModel
 
@@ -72,10 +78,16 @@ class MainActivity : ComponentActivity() {
 
                 AppNavGraph(
                     container = container,
-                    homeViewModel = homeViewModel
+                    homeViewModel = homeViewModel,
+                    userLeaveEvents = userLeaveEvents
                 )
             }
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        _userLeaveEvents.tryEmit(Unit)
     }
 
     override fun onNewIntent(intent: Intent) {

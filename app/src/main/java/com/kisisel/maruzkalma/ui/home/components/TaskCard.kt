@@ -1,15 +1,17 @@
 package com.kisisel.maruzkalma.ui.home.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Battery2Bar
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
@@ -19,8 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kisisel.maruzkalma.R
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.ui.components.TactileButton
@@ -57,9 +61,7 @@ fun TaskCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .paddingEndCompat(),
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
@@ -75,9 +77,9 @@ fun TaskCard(
                         )
                         if (task.isOffDayTask) {
                             Icon(
-                                imageVector = Icons.Outlined.Battery2Bar,
+                                painter = painterResource(id = R.drawable.ic_off_day_lilypad),
                                 contentDescription = "Off-Day Görevi",
-                                tint = semantic.routinesFill,
+                                tint = Color.Unspecified,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -94,12 +96,26 @@ fun TaskCard(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                CircularResistanceBadge(score = task.resistanceScore)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularResistanceBadge(score = task.resistanceScore)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                            .clickable(onClick = onSkipClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Pas",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TactileButton(
@@ -108,7 +124,7 @@ fun TaskCard(
                     accentFillOverride = accentFill,
                     accentEdgeOverride = accentEdge,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                    modifier = Modifier.weight(1.3f)
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PlayArrow,
@@ -145,21 +161,7 @@ fun TaskCard(
                         color = tactile.onSurface
                     )
                 }
-
-                TactileButton(
-                    onClick = onSkipClick,
-                    variant = TactileButtonVariant.GHOST,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
-                ) {
-                    Text(
-                        text = "Pas",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = tactile.onSurfaceVariant
-                    )
-                }
             }
         }
     }
 }
-
-private fun Modifier.paddingEndCompat(): Modifier = this

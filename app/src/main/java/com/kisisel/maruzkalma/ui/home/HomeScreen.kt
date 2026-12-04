@@ -1,10 +1,18 @@
 package com.kisisel.maruzkalma.ui.home
 
+import android.app.Activity
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.Battery2Bar
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,16 +46,29 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kisisel.maruzkalma.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
 import com.kisisel.maruzkalma.ui.components.FrogMood
@@ -70,6 +90,7 @@ import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
+    userLeaveEvents: SharedFlow<Unit>,
     onNavigateToPerformance: () -> Unit,
     onNavigateToSettings: () -> Unit
 ) {
@@ -89,12 +110,104 @@ fun HomeScreen(
     val runningTimer = state.runningTimer
     val minimizedTimer = runningTimer?.takeIf { it.isMinimized }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // --- VSYNC senkron göz yörüngesi & Predictive Back ilerlemesi (draw/layer aşamasında okunur) ---
+    val eyeOrbitAnim = remember { Animatable(0f) }
+    val backProgressAnim = remember { Animatable(0f) }
+    val animScope = rememberCoroutineScope()
+    var frogCheer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(frogCheer) {
+        if (frogCheer) {
+            delay(1_200L)
+            frogCheer = false
+        }
+    }
+
+    // Ana ekrana alma (home gesture): HyperOS/iOS ~280 ms küçülme geçişine senkron tek tur dönüş
+    LaunchedEffect(userLeaveEvents) {
+        userLeaveEvents.collect {
+            eyeOrbitAnim.snapTo(0f)
+            eyeOrbitAnim.animateTo(
+                targetValue = 360f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+            eyeOrbitAnim.snapTo(0f)
+        }
+    }
+
+    // Uygulamaya dönüldüğünde temiz başlangıç konumu
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        animScope.launch {
+            eyeOrbitAnim.snapTo(0f)
+            backProgressAnim.snapTo(0f)
+        }
+    }
+
+    // Predictive Back: parmakla birebir küçülme + göz dönüşü
+    PredictiveBackHandler(enabled = true) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                val p = backEvent.progress.coerceIn(0f, 1f)
+                backProgressAnim.snapTo(p)
+                eyeOrbitAnim.snapTo(p * 360f)
+            }
+            backProgressAnim.snapTo(1f)
+            eyeOrbitAnim.snapTo(360f)
+            (context as? Activity)?.finish()
+        } catch (e: CancellationException) {
+            animScope.launch {
+                launch {
+                    backProgressAnim.animateTo(
+                        0f,
+                        spring(stiffness = Spring.StiffnessMediumLow)
+                    )
+                }
+                launch {
+                    eyeOrbitAnim.animateTo(
+                        0f,
+                        spring(stiffness = Spring.StiffnessMediumLow)
+                    )
+                }
+            }
+            throw e
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = backProgressAnim.value
+                val scale = 1f - 0.10f * p
+                scaleX = scale
+                scaleY = scale
+                shape = RoundedCornerShape((28f * p).dp)
+                clip = p > 0f
+            }
+    ) {
         Scaffold(
             containerColor = tactile.background,
             topBar = {
                 TopAppBar(
                     title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DoableFrogMascot(
+                                mood = when {
+                                    frogCheer -> FrogMood.PROUD
+                                    state.isOffDayMode -> FrogMood.SLEEPY
+                                    else -> FrogMood.CALM
+                                },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { frogCheer = true },
+                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value }
+                            )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Doable",
@@ -126,6 +239,7 @@ fun HomeScreen(
                                 )
                             }
                         }
+                        }
                     },
                     actions = {
                         val offDayShape = RoundedCornerShape(12.dp)
@@ -146,9 +260,9 @@ fun HomeScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Battery2Bar,
+                                painter = painterResource(id = R.drawable.ic_off_day_lilypad),
                                 contentDescription = "Off-Day Modu",
-                                tint = if (state.isOffDayMode) semantic.onRoutines else tactile.onSurfaceVariant,
+                                tint = if (state.isOffDayMode) semantic.onRoutines else Color.Unspecified,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -262,6 +376,7 @@ fun HomeScreen(
                 if (state.pendingTasks.isEmpty() && focusTask == null) {
                     item(key = "empty_state") {
                         EmptyBoardState(
+                            eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
                             tab = state.selectedTab,
                             isOffDayMode = state.isOffDayMode,
                             hasHandledToday = state.todayHandledTasks.isNotEmpty()
@@ -431,7 +546,8 @@ private fun HandledTaskRow(
 private fun EmptyBoardState(
     tab: HomeTab,
     isOffDayMode: Boolean,
-    hasHandledToday: Boolean
+    hasHandledToday: Boolean,
+    eyeOrbitDegreesProvider: () -> Float
 ) {
     val tactile = LocalTactileColors.current
     val mood = when {
@@ -455,7 +571,8 @@ private fun EmptyBoardState(
         ) {
             DoableFrogMascot(
                 mood = mood,
-                modifier = Modifier.size(72.dp)
+                modifier = Modifier.size(72.dp),
+                eyeOrbitDegreesProvider = eyeOrbitDegreesProvider
             )
             Text(
                 text = message,

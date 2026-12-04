@@ -22,6 +22,7 @@ import com.kisisel.maruzkalma.ui.performance.PerformanceScreen
 import com.kisisel.maruzkalma.ui.performance.PerformanceViewModel
 import com.kisisel.maruzkalma.ui.settings.SettingsScreen
 import com.kisisel.maruzkalma.ui.settings.SettingsViewModel
+import kotlinx.coroutines.flow.SharedFlow
 
 private object Routes {
     const val HOME = "home"
@@ -32,7 +33,8 @@ private object Routes {
 @Composable
 fun AppNavGraph(
     container: AppContainer,
-    homeViewModel: HomeViewModel
+    homeViewModel: HomeViewModel,
+    userLeaveEvents: SharedFlow<Unit>
 ) {
     val navController = rememberNavController()
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -55,6 +57,7 @@ fun AppNavGraph(
             composable(Routes.HOME) {
                 HomeScreen(
                     viewModel = homeViewModel,
+                    userLeaveEvents = userLeaveEvents,
                     onNavigateToPerformance = {
                         navController.navigate(Routes.PERFORMANCE)
                     },

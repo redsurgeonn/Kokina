@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.6 — 2026-12-05
+Altıncı sürüm (`versionCode = 6`, `versionName = "0.6"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **TaskCard Düzeni**: `Pas` aksiyonu direnç halkasının altına kompakt, çerçevesiz gri metin butonu olarak taşındı; alt satırda yalnızca eşit genişlikli `Başla` ve `Tik` butonları kaldı.
+- **Nilüfer Yaprağı Off-Day İkonu**: Pil ikonları tamamen kaldırıldı; özel çizim tek parçalı Nilüfer Yaprağı (`ic_off_day_lilypad`) üst barda, görev kartında ve Doable Island'da kullanıldı.
+- **VSYNC Senkron Kurbağa Göz Animasyonu**: `DoableFrogMascot` sürekli `eyeOrbitDegrees` yörüngesi (0°/360° doğal konum) ve Choreographer senkron göz kırpma kazandı; üst barda `Doable` başlığının yanına `28.dp` mini kurbağa eklendi.
+- **Alta Alma Senkronizasyonu**: `onUserLeaveHint()` ile uygulama alta alınırken gözler 280 ms içinde tek tur döner, geri dönüşte temiz başlangıç konumuna oturur.
+- **Predictive Back (Küçülerek Kapanma)**: `enableOnBackInvokedCallback` ve `PredictiveBackHandler` ile geri kaydırma ilerlemesine kilitli küçülme/köşe yuvarlama (`graphicsLayer`) ve parmakla senkron göz dönüşü; iptalde `spring` ile yumuşak geri dönüş.
+
 ## v0.5 — 2026-12-05
 Beşinci sürüm (`versionCode = 5`, `versionName = "0.5"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
 

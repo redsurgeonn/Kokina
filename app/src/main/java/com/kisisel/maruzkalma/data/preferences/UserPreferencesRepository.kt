@@ -30,8 +30,9 @@ data class UserPreferences(
     val endOfDayNotificationEnabled: Boolean = false,
     val endOfDayNotificationHour: Int = 22,
     val endOfDayNotificationMinute: Int = 0,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accentPalette: AccentPalette = AccentPalette.SAGE
+    val themeMode: ThemeMode = ThemeMode.AMOLED,
+    val accentPalette: AccentPalette = AccentPalette.EMERALD,
+    val dailyScoreTarget: Int = 150
 )
 
 class UserPreferencesRepository(context: Context) {
@@ -48,6 +49,7 @@ class UserPreferencesRepository(context: Context) {
         val END_OF_DAY_MINUTE = intPreferencesKey("end_of_day_minute")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
+        val DAILY_SCORE_TARGET = intPreferencesKey("daily_score_target")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -68,12 +70,9 @@ class UserPreferencesRepository(context: Context) {
                 endOfDayNotificationEnabled = prefs[Keys.END_OF_DAY_ENABLED] ?: false,
                 endOfDayNotificationHour = prefs[Keys.END_OF_DAY_HOUR] ?: 22,
                 endOfDayNotificationMinute = prefs[Keys.END_OF_DAY_MINUTE] ?: 0,
-                themeMode = prefs[Keys.THEME_MODE]
-                    ?.let { raw -> ThemeMode.entries.firstOrNull { it.name == raw } }
-                    ?: ThemeMode.SYSTEM,
-                accentPalette = prefs[Keys.ACCENT_PALETTE]
-                    ?.let { raw -> AccentPalette.entries.firstOrNull { it.name == raw } }
-                    ?: AccentPalette.SAGE
+                themeMode = ThemeMode.fromStoredName(prefs[Keys.THEME_MODE]),
+                accentPalette = AccentPalette.fromStoredName(prefs[Keys.ACCENT_PALETTE]),
+                dailyScoreTarget = (prefs[Keys.DAILY_SCORE_TARGET] ?: 150).coerceIn(50, 400)
             )
         }
 
@@ -116,6 +115,12 @@ class UserPreferencesRepository(context: Context) {
     suspend fun setAccentPalette(palette: AccentPalette) {
         dataStore.edit { prefs ->
             prefs[Keys.ACCENT_PALETTE] = palette.name
+        }
+    }
+
+    suspend fun setDailyScoreTarget(target: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_SCORE_TARGET] = target.coerceIn(50, 400)
         }
     }
 }

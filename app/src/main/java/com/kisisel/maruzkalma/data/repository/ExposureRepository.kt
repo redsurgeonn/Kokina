@@ -1,5 +1,6 @@
 package com.kisisel.maruzkalma.data.repository
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
@@ -10,10 +11,12 @@ import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.report.WeeklyReportFormatter
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
+import com.kisisel.maruzkalma.widget.WidgetUpdater
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 class ExposureRepository(
+    private val appContext: Context,
     private val database: AppDatabase,
     private val preferencesRepository: UserPreferencesRepository
 ) {
@@ -21,6 +24,10 @@ class ExposureRepository(
     private val taskLogDao = database.taskLogDao()
 
     fun observeActiveTasks(): Flow<List<TaskEntity>> = taskDao.observeActiveTasks()
+
+    fun observeAllTasks(): Flow<List<TaskEntity>> = taskDao.observeAllTasks()
+
+    fun observeAllLogs(): Flow<List<TaskLogEntity>> = taskLogDao.observeAllLogs()
 
     fun observeWeeklyFocusTask(): Flow<TaskEntity?> = taskDao.observeWeeklyFocusTask()
 
@@ -65,11 +72,14 @@ class ExposureRepository(
             )
             val savedId = taskDao.upsert(entity)
             if (savedId > 0L) savedId else entity.id
+        }.also {
+            WidgetUpdater.refreshAll(appContext)
         }
     }
 
     suspend fun archiveTask(taskId: Long) {
         taskDao.archiveTask(taskId = taskId, updatedAt = System.currentTimeMillis())
+        WidgetUpdater.refreshAll(appContext)
     }
 
     suspend fun completeTask(
@@ -93,6 +103,7 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        WidgetUpdater.refreshAll(appContext)
     }
 
     suspend fun skipTask(
@@ -115,6 +126,37 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        WidgetUpdater.refreshAll(appContext)
+    }
+
+    suspend fun toggleQuickCompleteFromWidget(
+        taskId: Long,
+        dateKey: String = DateKeyProvider.todayKey()
+    ) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val todayLogs = taskLogDao.getLogsForDateOnce(dateKey)
+        val hasCompletedToday = todayLogs.any {
+            it.taskId == taskId && it.status == LogStatus.COMPLETED
+        }
+        if (hasCompletedToday) {
+            taskLogDao.deleteCompletedLogsForTaskOnDate(taskId = taskId, dateKey = dateKey)
+        } else {
+            val score = task.resistanceScore.coerceIn(1, 10)
+            val log = TaskLogEntity(
+                taskId = task.id,
+                taskTitleSnapshot = task.title,
+                taskTypeSnapshot = task.type,
+                dateKey = dateKey,
+                status = LogStatus.COMPLETED,
+                preTensionScore = score,
+                postDifficultyScore = score,
+                usedTimerMinutes = null,
+                skipReason = null,
+                loggedAt = System.currentTimeMillis()
+            )
+            taskLogDao.insert(log)
+        }
+        WidgetUpdater.refreshAll(appContext)
     }
 
     /**
@@ -140,6 +182,9 @@ class ExposureRepository(
             )
         }
         preferencesRepository.setLastActiveDateKey(currentDateKey)
+        if (lastActiveDate != null) {
+            WidgetUpdater.refreshAll(appContext)
+        }
         return lastActiveDate != null
     }
 
@@ -154,6 +199,7 @@ class ExposureRepository(
             )
         }
         preferencesRepository.setLastActiveDateKey(currentDateKey)
+        WidgetUpdater.refreshAll(appContext)
     }
 
     suspend fun buildLast7DaysReport(): String {

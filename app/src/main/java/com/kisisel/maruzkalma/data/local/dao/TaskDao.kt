@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
+import com.kisisel.maruzkalma.domain.model.TaskType
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -91,6 +92,18 @@ interface TaskDao {
 
     @Query("SELECT * FROM tasks ORDER BY id ASC")
     suspend fun getAllOnce(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks ORDER BY isWeeklyFocus DESC, resistanceScore ASC, createdAt ASC")
+    fun observeAllTasks(): Flow<List<TaskEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tasks
+        WHERE isArchived = 0 AND type = :type
+        ORDER BY isWeeklyFocus DESC, resistanceScore ASC, createdAt ASC
+        """
+    )
+    suspend fun getActiveTasksByTypeOnce(type: TaskType): List<TaskEntity>
 
     /** Yalnızca BackupManager.import transaction içinde kullanılmalıdır. */
     @Query("DELETE FROM tasks")

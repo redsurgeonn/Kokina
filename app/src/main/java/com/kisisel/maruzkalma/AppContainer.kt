@@ -12,6 +12,7 @@ class AppContainer(context: Context) {
     val database: AppDatabase = AppDatabase.getInstance(appContext)
     val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(appContext)
     val exposureRepository: ExposureRepository = ExposureRepository(
+        appContext = appContext,
         database = database,
         preferencesRepository = preferencesRepository
     )

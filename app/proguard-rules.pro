@@ -28,3 +28,6 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# Android AppWidgets & RemoteViewsService
+-keep class com.kisisel.maruzkalma.widget.** { *; }

@@ -52,9 +52,9 @@ class MainActivity : ComponentActivity() {
                 .collectAsStateWithLifecycle(initialValue = UserPreferences())
             val systemDark = isSystemInDarkTheme()
             val isDark = when (prefs.themeMode) {
-                ThemeMode.SYSTEM -> systemDark
-                ThemeMode.DARK, ThemeMode.AMOLED -> true
+                ThemeMode.AMOLED, ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> systemDark
             }
 
             MaruzKalmaTheme(

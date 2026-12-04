@@ -18,11 +18,14 @@ import androidx.navigation.compose.rememberNavController
 import com.kisisel.maruzkalma.AppContainer
 import com.kisisel.maruzkalma.ui.home.HomeScreen
 import com.kisisel.maruzkalma.ui.home.HomeViewModel
+import com.kisisel.maruzkalma.ui.performance.PerformanceScreen
+import com.kisisel.maruzkalma.ui.performance.PerformanceViewModel
 import com.kisisel.maruzkalma.ui.settings.SettingsScreen
 import com.kisisel.maruzkalma.ui.settings.SettingsViewModel
 
 private object Routes {
     const val HOME = "home"
+    const val PERFORMANCE = "performance"
     const val SETTINGS = "settings"
 }
 
@@ -52,8 +55,23 @@ fun AppNavGraph(
             composable(Routes.HOME) {
                 HomeScreen(
                     viewModel = homeViewModel,
+                    onNavigateToPerformance = {
+                        navController.navigate(Routes.PERFORMANCE)
+                    },
                     onNavigateToSettings = {
                         navController.navigate(Routes.SETTINGS)
+                    }
+                )
+            }
+
+            composable(Routes.PERFORMANCE) {
+                val performanceViewModel: PerformanceViewModel = viewModel(
+                    factory = PerformanceViewModelFactory(container)
+                )
+                PerformanceScreen(
+                    viewModel = performanceViewModel,
+                    onNavigateBack = {
+                        navController.popBackStack()
                     }
                 )
             }
@@ -79,6 +97,18 @@ class HomeViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return HomeViewModel(
+            repository = container.exposureRepository,
+            preferencesRepository = container.preferencesRepository
+        ) as T
+    }
+}
+
+private class PerformanceViewModelFactory(
+    private val container: AppContainer
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        return PerformanceViewModel(
             repository = container.exposureRepository,
             preferencesRepository = container.preferencesRepository
         ) as T

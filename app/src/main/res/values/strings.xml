@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Doable</string>
+    <string name="widget_tasks_label">Doable • Görevler</string>
+    <string name="widget_routines_label">Doable • Rutinler</string>
 </resources>

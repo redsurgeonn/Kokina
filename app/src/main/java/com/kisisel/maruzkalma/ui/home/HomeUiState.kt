@@ -2,6 +2,12 @@ package com.kisisel.maruzkalma.ui.home
 
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
+import com.kisisel.maruzkalma.domain.model.TaskType
+
+enum class HomeTab(val labelTr: String, val taskType: TaskType) {
+    TASKS("Görevler", TaskType.ONE_TIME),
+    ROUTINES("Rutinler", TaskType.DAILY_ROUTINE)
+}
 
 data class TodayHandledTask(
     val task: TaskEntity,
@@ -30,12 +36,16 @@ data class ActiveSkipFlow(
 )
 
 data class ActiveEditorFlow(
-    val editingTask: TaskEntity?
+    val editingTask: TaskEntity?,
+    val defaultType: TaskType
 )
 
 data class HomeUiState(
     val currentDateKey: String = "",
+    val selectedTab: HomeTab = HomeTab.TASKS,
     val isOffDayMode: Boolean = false,
+    val todayScore: Int = 0,
+    val dailyScoreTarget: Int = 150,
     val weeklyFocusTask: TaskEntity? = null,
     val weeklyFocusTodayLog: TaskLogEntity? = null,
     val weeklyFocusRecentPreScores: List<Int> = emptyList(),

@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
+import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.score.ScoreCalculator
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,7 @@ class HomeViewModel(
 ) : ViewModel() {
 
     private val currentDateKeyFlow = MutableStateFlow(DateKeyProvider.todayKey())
+    private val selectedTabFlow = MutableStateFlow(HomeTab.TASKS)
     private val dialogStateFlow = MutableStateFlow(DialogState())
 
     private val todayLogsFlow = currentDateKeyFlow.flatMapLatest { dateKey ->
@@ -45,6 +48,7 @@ class HomeViewModel(
 
     val uiState: StateFlow<HomeUiState> = combine(
         currentDateKeyFlow,
+        selectedTabFlow,
         preferencesRepository.preferencesFlow,
         repository.observeActiveTasks(),
         weeklyFocusTaskFlow,
@@ -53,30 +57,35 @@ class HomeViewModel(
         dialogStateFlow
     ) { values ->
         val dateKey = values[0] as String
-        val prefs = values[1] as com.kisisel.maruzkalma.data.preferences.UserPreferences
+        val selectedTab = values[1] as HomeTab
+        val prefs = values[2] as UserPreferences
         @Suppress("UNCHECKED_CAST")
-        val allActiveTasks = values[2] as List<TaskEntity>
-        val focusTask = values[3] as TaskEntity?
+        val allActiveTasks = values[3] as List<TaskEntity>
+        val focusTask = values[4] as TaskEntity?
         @Suppress("UNCHECKED_CAST")
-        val focusRecentScores = values[4] as List<Int>
+        val focusRecentScores = values[5] as List<Int>
         @Suppress("UNCHECKED_CAST")
-        val todayLogs = values[5] as List<TaskLogEntity>
-        val dialogs = values[6] as DialogState
+        val todayLogs = values[6] as List<TaskLogEntity>
+        val dialogs = values[7] as DialogState
 
+        val tasksById = allActiveTasks.associateBy { it.id }
+        val todayScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
         val latestLogByTaskId = todayLogs.associateBy { it.taskId }
         val isOffDay = prefs.isOffDayMode
 
         val visibleFocusTask = focusTask?.takeIf { !isOffDay || it.isOffDayTask }
         val focusTodayLog = visibleFocusTask?.let { latestLogByTaskId[it.id] }
 
-        val nonFocusTasks = allActiveTasks.filter { it.id != visibleFocusTask?.id }
+        val tabTasks = allActiveTasks.filter {
+            it.type == selectedTab.taskType && it.id != visibleFocusTask?.id
+        }
         val offDayFiltered = if (isOffDay) {
-            nonFocusTasks.filter { it.isOffDayTask }
+            tabTasks.filter { it.isOffDayTask }
         } else {
-            nonFocusTasks
+            tabTasks
         }
         val hiddenCount = if (isOffDay) {
-            allActiveTasks.count { !it.isOffDayTask }
+            tabTasks.count { !it.isOffDayTask }
         } else {
             0
         }
@@ -95,7 +104,10 @@ class HomeViewModel(
 
         HomeUiState(
             currentDateKey = dateKey,
+            selectedTab = selectedTab,
             isOffDayMode = isOffDay,
+            todayScore = todayScore,
+            dailyScoreTarget = prefs.dailyScoreTarget,
             weeklyFocusTask = visibleFocusTask,
             weeklyFocusTodayLog = focusTodayLog,
             weeklyFocusRecentPreScores = focusRecentScores,
@@ -124,6 +136,10 @@ class HomeViewModel(
                 showSnackbar("Yeni gün temiz bir panoyla başladı.")
             }
         }
+    }
+
+    fun selectTab(tab: HomeTab) {
+        selectedTabFlow.value = tab
     }
 
     fun toggleOffDayMode(enabled: Boolean) {
@@ -265,11 +281,25 @@ class HomeViewModel(
     }
 
     fun openCreateTaskEditor() {
-        dialogStateFlow.update { it.copy(editorFlow = ActiveEditorFlow(editingTask = null)) }
+        dialogStateFlow.update {
+            it.copy(
+                editorFlow = ActiveEditorFlow(
+                    editingTask = null,
+                    defaultType = selectedTabFlow.value.taskType
+                )
+            )
+        }
     }
 
     fun openEditTaskEditor(task: TaskEntity) {
-        dialogStateFlow.update { it.copy(editorFlow = ActiveEditorFlow(editingTask = task)) }
+        dialogStateFlow.update {
+            it.copy(
+                editorFlow = ActiveEditorFlow(
+                    editingTask = task,
+                    defaultType = task.type
+                )
+            )
+        }
     }
 
     fun dismissEditor() {

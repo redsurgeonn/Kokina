@@ -1,5 +1,16 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.3 — 2026-12-05
+Üçüncü sürüm (`versionCode = 3`, `versionName = "0.3"`). Mevcut `v0.1` / `v0.2` verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Dokunsal (Tactile) Tasarım Dili**: Dynamic Color / Monet kaldırıldı; 3D alt kenarlı `TactileCard`, mekanik basış hissiyatlı `TactileButton` ve dokunsal sekme seçici eklendi.
+- **Yeni Tema & Vurgu Paletleri**: `AMOLED` (saf `#000000` zemin, varsayılan), `DARK` (`Slate Pro`), `LIGHT` (`Crisp Light`), `SYSTEM` modları ve `Zümrüt`, `Kobalt`, `İndigo`, `Kehribar`, `Monokrom` paletleri eklendi.
+- **Ana Ekran Yeniden Tasarımı**: Üst barda günlük puan rozeti (`⚡ puan / hedef`), kompakt Off-Day ikonu, Performans ve Ayarlar ikonları; altında **Görevler | Rutinler** sekmesi; `+` butonu aktif sekmenin görev türünü varsayılan açar.
+- **Sade Görev Kartları & 10 Kademeli Yuvarlak Direnç Skalası**: Metin etiketleri kaldırıldı; sağ üstte 10 parçalı `CircularResistanceBadge`, `TaskEditorSheet` içinde dokunarak/sürükleyerek seçilen `CircularResistanceDial` eklendi.
+- **Puanlama Motoru & Performans Ekranı**: `ScoreCalculator` ile dinamik skor hesaplama, **Haftalık / Aylık / Yıllık** özetler, Pzt–Paz bar grafiği + hedef çizgisi + performans tablosu ve 50–400 arası günlük puan hedefi ayarı eklendi.
+- **İki Ana Ekran Widget'ı**: Klasik `AppWidgetProvider` + `RemoteViewsService` ile **Doable • Görevler** ve **Doable • Rutinler** widget'ları eklendi (yalnızca tik kutucuğuna basıldığında hızlı tamamlama/geri alma, göreve veya başlığa dokununca uygulamayı açma).
+
 ## v0.2 — 2026-12-04
 İkinci sürüm (`versionCode = 2`, `versionName = "0.2"`). Mevcut `v0.1` verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması değişmedi).
 

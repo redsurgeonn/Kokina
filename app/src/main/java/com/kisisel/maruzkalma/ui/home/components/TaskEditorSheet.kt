@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TaskEditorSheet(
     editingTask: TaskEntity?,
+    defaultType: TaskType = TaskType.ONE_TIME,
     onDismiss: () -> Unit,
     onSave: (
         editingTaskId: Long?,
@@ -61,7 +62,9 @@ fun TaskEditorSheet(
     onArchive: (Long) -> Unit
 ) {
     var title by remember(editingTask) { mutableStateOf(editingTask?.title ?: "") }
-    var type by remember(editingTask) { mutableStateOf(editingTask?.type ?: TaskType.ONE_TIME) }
+    var type by remember(editingTask, defaultType) {
+        mutableStateOf(editingTask?.type ?: defaultType)
+    }
     var resistanceScore by remember(editingTask) {
         mutableIntStateOf((editingTask?.resistanceScore ?: 5).coerceIn(1, 10))
     }
@@ -129,8 +132,7 @@ fun TaskEditorSheet(
                 }
             }
 
-            ScoreSelector(
-                label = "Başlangıç direnç / erteleme puanı",
+            CircularResistanceDial(
                 score = resistanceScore,
                 onScoreChange = { resistanceScore = it }
             )

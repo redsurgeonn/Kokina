@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.kisisel.maruzkalma.data.local.AppDatabase
+import com.kisisel.maruzkalma.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -43,6 +44,7 @@ class BackupManager(
                 writer.write(encoded)
             }
 
+            WidgetUpdater.refreshAll(context)
             BackupResult.Success(
                 "Yedekleme tamamlandı (${tasks.size} görev, ${logs.size} kayıt)."
             )
@@ -107,6 +109,7 @@ class BackupManager(
                 }
             }
 
+            WidgetUpdater.refreshAll(context)
             BackupResult.Success(
                 "Geri yükleme tamamlandı (${taskEntities.size} görev, ${logEntities.size} kayıt)."
             )

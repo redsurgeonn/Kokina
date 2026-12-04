@@ -16,6 +16,7 @@ class MidnightRolloverWorker(
         val database = AppDatabase.getInstance(applicationContext)
         val prefsRepository = UserPreferencesRepository(applicationContext)
         val repository = ExposureRepository(
+            appContext = applicationContext,
             database = database,
             preferencesRepository = prefsRepository
         )

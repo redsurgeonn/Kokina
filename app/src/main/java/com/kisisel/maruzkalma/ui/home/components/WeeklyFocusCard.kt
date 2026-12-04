@@ -2,31 +2,32 @@ package com.kisisel.maruzkalma.ui.home.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
+import com.kisisel.maruzkalma.ui.components.TactileButton
+import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
+import com.kisisel.maruzkalma.ui.components.TactileCard
+import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 @Composable
 fun WeeklyFocusCard(
@@ -39,68 +40,73 @@ fun WeeklyFocusCard(
     onEditClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    val tactile = LocalTactileColors.current
+
+    TactileCard(
         onClick = onEditClick,
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        )
+        modifier = modifier,
+        borderColor = tactile.accentEdge,
+        edgeColor = tactile.accentEdge
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.CenterFocusStrong,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "Haftanın Odak Maruz Bırakması",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "Direnç ${task.resistanceScore}/10",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CenterFocusStrong,
+                        contentDescription = null,
+                        tint = tactile.accentFill,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Haftanın Odağı",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tactile.accentFill
+                    )
+                }
+
+                CircularResistanceBadge(
+                    score = task.resistanceScore,
+                    size = 38.dp
                 )
             }
 
             Text(
                 text = task.title,
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
+                fontWeight = FontWeight.Bold,
+                color = tactile.onSurface
             )
 
             if (!task.smallestFirstStep.isNullOrBlank()) {
                 Text(
-                    text = "İlk adım: ${task.smallestFirstStep}",
+                    text = task.smallestFirstStep,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = tactile.onSurfaceVariant
                 )
             }
 
             if (recentPreScores.isNotEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                    color = tactile.surfaceVariant
                 ) {
                     Text(
                         text = "Son gerginlik: ${recentPreScores.joinToString(" → ")}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tactile.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(2.dp))
 
             if (todayLog == null) {
                 Row(
@@ -108,29 +114,58 @@ fun WeeklyFocusCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
+                    TactileButton(
                         onClick = onStartClick,
-                        modifier = Modifier.weight(1f)
+                        variant = TactileButtonVariant.ACCENT,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.weight(1.3f)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PlayArrow,
-                            contentDescription = null
+                            contentDescription = null,
+                            tint = tactile.onAccent,
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Başla")
+                        Text(
+                            text = "Başla",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = tactile.onAccent
+                        )
                     }
 
-                    FilledTonalButton(onClick = onCompleteClick) {
+                    TactileButton(
+                        onClick = onCompleteClick,
+                        variant = TactileButtonVariant.SECONDARY,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.Check,
-                            contentDescription = null
+                            contentDescription = null,
+                            tint = tactile.onSurface,
+                            modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Tamamla")
+                        Text(
+                            text = "Tik",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactile.onSurface
+                        )
                     }
 
-                    TextButton(onClick = onSkipClick) {
-                        Text("Bugün Pas")
+                    TactileButton(
+                        onClick = onSkipClick,
+                        variant = TactileButtonVariant.GHOST,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = "Pas",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurfaceVariant
+                        )
                     }
                 }
             } else {
@@ -140,7 +175,7 @@ fun WeeklyFocusCard(
                 Text(
                     text = statusLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = tactile.accentFill
                 )
             }
         }

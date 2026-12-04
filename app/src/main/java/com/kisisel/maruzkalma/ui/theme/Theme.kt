@@ -6,111 +6,199 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import com.kisisel.maruzkalma.domain.model.AccentPalette
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 
+@Immutable
+data class TactileColors(
+    val isDark: Boolean,
+    val isAmoled: Boolean,
+    val background: Color,
+    val cardBackground: Color,
+    val cardBorder: Color,
+    val cardEdge: Color,
+    val surfaceVariant: Color,
+    val onSurface: Color,
+    val onSurfaceVariant: Color,
+    val accentFill: Color,
+    val accentEdge: Color,
+    val onAccent: Color,
+    val mutedFill: Color,
+    val mutedEdge: Color
+)
+
+val LocalTactileColors = staticCompositionLocalOf {
+    TactileColors(
+        isDark = true,
+        isAmoled = true,
+        background = AmoledBackground,
+        cardBackground = AmoledCard,
+        cardBorder = AmoledCardBorder,
+        cardEdge = AmoledCardEdge,
+        surfaceVariant = AmoledSurfaceVariant,
+        onSurface = AmoledOnSurface,
+        onSurfaceVariant = AmoledOnSurfaceVariant,
+        accentFill = EmeraldAccent.fill,
+        accentEdge = EmeraldAccent.edge,
+        onAccent = EmeraldAccent.onAccent,
+        mutedFill = AmoledSurfaceVariant,
+        mutedEdge = AmoledCardEdge
+    )
+}
+
 @Composable
 fun MaruzKalmaTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
-    accentPalette: AccentPalette = AccentPalette.SAGE,
+    themeMode: ThemeMode = ThemeMode.AMOLED,
+    accentPalette: AccentPalette = AccentPalette.EMERALD,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val useDark = when (themeMode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.DARK, ThemeMode.AMOLED -> true
+        ThemeMode.AMOLED, ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
     }
     val useAmoled = themeMode == ThemeMode.AMOLED
-    val tokens = accentTokensFor(accentPalette)
+    val accent = accentColorsFor(accentPalette)
 
-    val colorScheme = buildColorScheme(
-        useDark = useDark,
-        useAmoled = useAmoled,
-        tokens = tokens
-    )
+    val tactile = buildTactileColors(useDark = useDark, useAmoled = useAmoled, accent = accent)
+    val materialScheme = buildMaterialScheme(tactile = tactile, accent = accent)
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = CalmTypography,
-        content = content
-    )
-}
-
-private fun accentTokensFor(palette: AccentPalette): AccentTokens = when (palette) {
-    AccentPalette.SAGE -> SageTokens
-    AccentPalette.OCEAN -> OceanTokens
-    AccentPalette.LAVENDER -> LavenderTokens
-    AccentPalette.AMBER -> AmberTokens
-    AccentPalette.MONOCHROME -> MonochromeTokens
-}
-
-private fun buildColorScheme(
-    useDark: Boolean,
-    useAmoled: Boolean,
-    tokens: AccentTokens
-): ColorScheme {
-    if (!useDark) {
-        return lightColorScheme(
-            primary = tokens.lightPrimary,
-            onPrimary = tokens.lightOnPrimary,
-            primaryContainer = tokens.lightPrimaryContainer,
-            onPrimaryContainer = tokens.lightOnPrimaryContainer,
-            secondary = tokens.lightSecondary,
-            onSecondary = tokens.lightOnSecondary,
-            secondaryContainer = tokens.lightSecondaryContainer,
-            onSecondaryContainer = tokens.lightOnSecondaryContainer,
-            tertiary = tokens.lightSecondary,
-            onTertiary = tokens.lightOnSecondary,
-            tertiaryContainer = tokens.lightSecondaryContainer,
-            onTertiaryContainer = tokens.lightOnSecondaryContainer,
-            background = CalmBackground,
-            onBackground = CalmOnBackground,
-            surface = CalmSurface,
-            onSurface = CalmOnBackground,
-            surfaceVariant = CalmSurfaceVariant,
-            onSurfaceVariant = CalmOnSurfaceVariant,
-            outline = CalmOutline,
-            outlineVariant = CalmOutlineVariant,
-            error = SoftWarningNeutral,
-            onError = tokens.lightOnPrimary,
-            errorContainer = SoftWarningContainer,
-            onErrorContainer = CalmOnBackground
+    CompositionLocalProvider(LocalTactileColors provides tactile) {
+        MaterialTheme(
+            colorScheme = materialScheme,
+            typography = CalmTypography,
+            content = content
         )
     }
+}
 
-    val background = if (useAmoled) AmoledBackground else DarkBackground
-    val surface = if (useAmoled) AmoledSurface else DarkSurface
-    val surfaceVariant = if (useAmoled) AmoledSurfaceVariant else DarkSurfaceVariant
-    val onSurface = if (useAmoled) AmoledOnSurface else DarkOnSurface
-    val onSurfaceVariant = if (useAmoled) AmoledOnSurfaceVariant else DarkOnSurfaceVariant
-    val outline = if (useAmoled) AmoledOutline else DarkOutline
-    val outlineVariant = if (useAmoled) AmoledOutlineVariant else DarkOutlineVariant
+private fun accentColorsFor(palette: AccentPalette): AccentColors = when (palette) {
+    AccentPalette.EMERALD -> EmeraldAccent
+    AccentPalette.COBALT -> CobaltAccent
+    AccentPalette.INDIGO -> IndigoAccent
+    AccentPalette.AMBER -> AmberAccent
+    AccentPalette.MONOCHROME -> MonochromeAccent
+}
 
-    return darkColorScheme(
-        primary = tokens.darkPrimary,
-        onPrimary = tokens.darkOnPrimary,
-        primaryContainer = tokens.darkPrimaryContainer,
-        onPrimaryContainer = tokens.darkOnPrimaryContainer,
-        secondary = tokens.darkPrimary,
-        onSecondary = tokens.darkOnPrimary,
-        secondaryContainer = tokens.darkSecondaryContainer,
-        onSecondaryContainer = tokens.darkOnSecondaryContainer,
-        tertiary = tokens.darkPrimary,
-        onTertiary = tokens.darkOnPrimary,
-        tertiaryContainer = tokens.darkSecondaryContainer,
-        onTertiaryContainer = tokens.darkOnSecondaryContainer,
-        background = background,
-        onBackground = onSurface,
-        surface = surface,
-        onSurface = onSurface,
-        surfaceVariant = surfaceVariant,
-        onSurfaceVariant = onSurfaceVariant,
-        outline = outline,
-        outlineVariant = outlineVariant,
-        error = DarkWarningNeutral,
-        onError = tokens.darkOnPrimary,
-        errorContainer = DarkWarningContainer,
-        onErrorContainer = onSurface
-    )
+private fun buildTactileColors(
+    useDark: Boolean,
+    useAmoled: Boolean,
+    accent: AccentColors
+): TactileColors {
+    return when {
+        !useDark -> TactileColors(
+            isDark = false,
+            isAmoled = false,
+            background = LightBackground,
+            cardBackground = LightCard,
+            cardBorder = LightCardBorder,
+            cardEdge = LightCardEdge,
+            surfaceVariant = LightSurfaceVariant,
+            onSurface = LightOnSurface,
+            onSurfaceVariant = LightOnSurfaceVariant,
+            accentFill = accent.fill,
+            accentEdge = accent.edge,
+            onAccent = accent.onAccent,
+            mutedFill = LightSurfaceVariant,
+            mutedEdge = LightCardEdge
+        )
+        useAmoled -> TactileColors(
+            isDark = true,
+            isAmoled = true,
+            background = AmoledBackground,
+            cardBackground = AmoledCard,
+            cardBorder = AmoledCardBorder,
+            cardEdge = AmoledCardEdge,
+            surfaceVariant = AmoledSurfaceVariant,
+            onSurface = AmoledOnSurface,
+            onSurfaceVariant = AmoledOnSurfaceVariant,
+            accentFill = accent.fill,
+            accentEdge = accent.edge,
+            onAccent = accent.onAccent,
+            mutedFill = AmoledSurfaceVariant,
+            mutedEdge = AmoledCardEdge
+        )
+        else -> TactileColors(
+            isDark = true,
+            isAmoled = false,
+            background = SlateDarkBackground,
+            cardBackground = SlateDarkCard,
+            cardBorder = SlateDarkCardBorder,
+            cardEdge = SlateDarkCardEdge,
+            surfaceVariant = SlateDarkSurfaceVariant,
+            onSurface = SlateDarkOnSurface,
+            onSurfaceVariant = SlateDarkOnSurfaceVariant,
+            accentFill = accent.fill,
+            accentEdge = accent.edge,
+            onAccent = accent.onAccent,
+            mutedFill = SlateDarkSurfaceVariant,
+            mutedEdge = SlateDarkCardEdge
+        )
+    }
+}
+
+private fun buildMaterialScheme(
+    tactile: TactileColors,
+    accent: AccentColors
+): ColorScheme {
+    return if (!tactile.isDark) {
+        lightColorScheme(
+            primary = accent.fill,
+            onPrimary = accent.onAccent,
+            primaryContainer = accent.containerLight,
+            onPrimaryContainer = accent.onContainerLight,
+            secondary = accent.edge,
+            onSecondary = Color.White,
+            secondaryContainer = tactile.surfaceVariant,
+            onSecondaryContainer = tactile.onSurface,
+            tertiary = accent.fill,
+            onTertiary = accent.onAccent,
+            tertiaryContainer = accent.containerLight,
+            onTertiaryContainer = accent.onContainerLight,
+            background = tactile.background,
+            onBackground = tactile.onSurface,
+            surface = tactile.cardBackground,
+            onSurface = tactile.onSurface,
+            surfaceVariant = tactile.surfaceVariant,
+            onSurfaceVariant = tactile.onSurfaceVariant,
+            outline = tactile.cardBorder,
+            outlineVariant = tactile.cardEdge,
+            error = SoftWarningNeutral,
+            onError = Color.White,
+            errorContainer = SoftWarningContainerLight,
+            onErrorContainer = tactile.onSurface
+        )
+    } else {
+        darkColorScheme(
+            primary = accent.fill,
+            onPrimary = accent.onAccent,
+            primaryContainer = accent.containerDark,
+            onPrimaryContainer = accent.onContainerDark,
+            secondary = accent.edge,
+            onSecondary = Color.White,
+            secondaryContainer = tactile.surfaceVariant,
+            onSecondaryContainer = tactile.onSurface,
+            tertiary = accent.fill,
+            onTertiary = accent.onAccent,
+            tertiaryContainer = accent.containerDark,
+            onTertiaryContainer = accent.onContainerDark,
+            background = tactile.background,
+            onBackground = tactile.onSurface,
+            surface = tactile.cardBackground,
+            onSurface = tactile.onSurface,
+            surfaceVariant = tactile.surfaceVariant,
+            onSurfaceVariant = tactile.onSurfaceVariant,
+            outline = tactile.cardBorder,
+            outlineVariant = tactile.cardEdge,
+            error = SoftWarningNeutral,
+            onError = Color.White,
+            errorContainer = SoftWarningContainerDark,
+            onErrorContainer = tactile.onSurface
+        )
+    }
 }

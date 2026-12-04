@@ -1,0 +1,110 @@
+package com.kisisel.maruzkalma.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.RemoteViews
+import com.kisisel.maruzkalma.MainActivity
+import com.kisisel.maruzkalma.MaruzKalmaApp
+import com.kisisel.maruzkalma.R
+import com.kisisel.maruzkalma.domain.model.TaskType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
+
+    abstract val taskType: TaskType
+    abstract val headerTitle: String
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        appWidgetIds.forEach { appWidgetId ->
+            val views = RemoteViews(context.packageName, R.layout.widget_doable_list)
+            views.setTextViewText(R.id.widget_title, headerTitle)
+
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openAppPendingIntent = PendingIntent.getActivity(
+                context,
+                taskType.ordinal + 100,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_root, openAppPendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_title, openAppPendingIntent)
+
+            val serviceIntent = Intent(context, WidgetRemoteViewsService::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                putExtra(EXTRA_TASK_TYPE, taskType.name)
+                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+            }
+            views.setRemoteAdapter(R.id.widget_list_view, serviceIntent)
+            views.setEmptyView(R.id.widget_list_view, R.id.widget_empty_view)
+
+            val itemActionIntent = Intent(context, this::class.java).apply {
+                action = ACTION_WIDGET_ITEM_CLICK
+            }
+            val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE
+            } else {
+                0
+            }
+            val templatePendingIntent = PendingIntent.getBroadcast(
+                context,
+                appWidgetId,
+                itemActionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
+            )
+            views.setPendingIntentTemplate(R.id.widget_list_view, templatePendingIntent)
+
+            appWidgetManager.updateAppWidget(appWidgetId, views)
+        }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action != ACTION_WIDGET_ITEM_CLICK) return
+
+        val clickKind = intent.getStringExtra(EXTRA_CLICK_KIND)
+        if (clickKind == CLICK_OPEN_APP) {
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            context.startActivity(launchIntent)
+            return
+        }
+
+        if (clickKind == CLICK_TOGGLE_TASK) {
+            val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+            if (taskId <= 0L) return
+
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val app = context.applicationContext as MaruzKalmaApp
+                    app.container.exposureRepository.toggleQuickCompleteFromWidget(taskId)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_WIDGET_ITEM_CLICK = "com.kisisel.maruzkalma.widget.ACTION_ITEM_CLICK"
+        const val EXTRA_TASK_TYPE = "extra_task_type"
+        const val EXTRA_TASK_ID = "extra_task_id"
+        const val EXTRA_CLICK_KIND = "extra_click_kind"
+        const val CLICK_TOGGLE_TASK = "toggle_task"
+        const val CLICK_OPEN_APP = "open_app"
+    }
+}

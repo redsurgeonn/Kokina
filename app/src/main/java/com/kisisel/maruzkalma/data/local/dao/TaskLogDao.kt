@@ -51,6 +51,22 @@ interface TaskLogDao {
     @Query("SELECT * FROM task_logs ORDER BY id ASC")
     suspend fun getAllOnce(): List<TaskLogEntity>
 
+    @Query("SELECT * FROM task_logs ORDER BY dateKey DESC, loggedAt DESC")
+    fun observeAllLogs(): Flow<List<TaskLogEntity>>
+
+    @Query("SELECT * FROM task_logs WHERE dateKey = :dateKey ORDER BY loggedAt DESC")
+    suspend fun getLogsForDateOnce(dateKey: String): List<TaskLogEntity>
+
+    @Query(
+        """
+        DELETE FROM task_logs
+        WHERE taskId = :taskId
+          AND dateKey = :dateKey
+          AND status = 'COMPLETED'
+        """
+    )
+    suspend fun deleteCompletedLogsForTaskOnDate(taskId: Long, dateKey: String): Int
+
     /** Yalnızca BackupManager.import transaction içinde kullanılmalıdır. */
     @Query("DELETE FROM task_logs")
     suspend fun deleteAllForRestore()

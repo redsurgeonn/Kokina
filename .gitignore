@@ -1,0 +1,25 @@
+# Android / Gradle
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+release/
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Signing & Keystore (never commit release secrets)
+keystore.properties
+*.jks
+*.keystore
+
+# Keep Room exported schemas in version control for safe future migrations:
+# !app/schemas/

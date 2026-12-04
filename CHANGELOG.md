@@ -1,5 +1,17 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.2 — 2026-12-04
+İkinci sürüm (`versionCode = 2`, `versionName = "0.2"`). Mevcut `v0.1` verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması değişmedi).
+
+### Yenilikler ve İyileştirmeler
+- **Uygulama İsmi -> Doable**: Başlatıcı ismi ve ana ekran üst bar başlığı **Doable** olarak güncellendi.
+- **Beyaz Flash Sorunu Çözüldü**: `themes.xml` pencere arka planı koyulaştırıldı, `MainActivity` içinde `decorView` ve sistem çubukları dinamik senkronize edildi, `AppNavGraph` tam ekran opak `Surface` ve yumuşak geçiş animasyonlarıyla güncellendi.
+- **Tema ve Renk Seçenekleri (AMOLED Dahil)**: Ayarlar ekranına **Görünüm ve Tema** bölümü eklendi:
+  - Arka plan modları: `Sistem`, `Koyu`, `AMOLED Siyah` (`#000000` saf siyah zemin), `Açık`.
+  - Vurgu renkleri: `Adaçayı`, `Okyanus`, `Lavanta`, `Kehribar`, `Monokrom` (anlık canlı önizleme, DataStore üzerinde saklanır).
+- **Görev Ekle/Düzenle Klavye Senkronizasyonu**: `TaskEditorSheet` tam açılacak şekilde güncellendi; `imePadding()` + `ImeAction.Next`/`Done` + `BringIntoViewRequester` ile alt alan ve kaydet butonu Gboard'un üstünde kalacak şekilde düzeltildi.
+- **Yeni Adaptive Vector İkon**: Koyu grafit (`#101513`) zemin üzerinde yükselen 3 minimalist basamak, adaçayı yeşili (`#86C5A9`) tik vurgusu ve Android 13+ `<monochrome>` desteği eklendi.
+
 ## v0.1 (Beta) — 2026-12-04
 İlk beta sürümü (`versionCode = 1`, `versionName = "0.1"`).
 

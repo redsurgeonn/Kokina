@@ -1,6 +1,11 @@
 package com.kisisel.maruzkalma.ui.settings
 
+import com.kisisel.maruzkalma.domain.model.AccentPalette
+import com.kisisel.maruzkalma.domain.model.ThemeMode
+
 data class SettingsUiState(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val accentPalette: AccentPalette = AccentPalette.SAGE,
     val dailyReminderEnabled: Boolean = false,
     val dailyReminderHour: Int = 10,
     val dailyReminderMinute: Int = 0,

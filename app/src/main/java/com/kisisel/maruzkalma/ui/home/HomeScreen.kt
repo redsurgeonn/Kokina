@@ -65,7 +65,7 @@ fun HomeScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Maruz Kalma",
+                            text = "Doable",
                             style = MaterialTheme.typography.titleLarge
                         )
                         if (state.currentDateKey.isNotEmpty()) {

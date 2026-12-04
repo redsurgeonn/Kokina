@@ -9,6 +9,8 @@ import com.kisisel.maruzkalma.data.backup.BackupManager
 import com.kisisel.maruzkalma.data.backup.BackupResult
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
+import com.kisisel.maruzkalma.domain.model.AccentPalette
+import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.worker.WorkScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +33,8 @@ class SettingsViewModel(
         transientState
     ) { prefs, transient ->
         SettingsUiState(
+            themeMode = prefs.themeMode,
+            accentPalette = prefs.accentPalette,
             dailyReminderEnabled = prefs.dailyReminderEnabled,
             dailyReminderHour = prefs.dailyReminderHour,
             dailyReminderMinute = prefs.dailyReminderMinute,
@@ -92,6 +96,18 @@ class SettingsViewModel(
             transientState.update {
                 it.copy(isBusy = false, snackbarMessage = message)
             }
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun setAccentPalette(palette: AccentPalette) {
+        viewModelScope.launch {
+            preferencesRepository.setAccentPalette(palette)
         }
     }
 

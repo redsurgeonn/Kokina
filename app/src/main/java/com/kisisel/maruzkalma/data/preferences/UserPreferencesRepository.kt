@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kisisel.maruzkalma.domain.model.AccentPalette
+import com.kisisel.maruzkalma.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -27,7 +29,9 @@ data class UserPreferences(
     val dailyReminderMinute: Int = 0,
     val endOfDayNotificationEnabled: Boolean = false,
     val endOfDayNotificationHour: Int = 22,
-    val endOfDayNotificationMinute: Int = 0
+    val endOfDayNotificationMinute: Int = 0,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val accentPalette: AccentPalette = AccentPalette.SAGE
 )
 
 class UserPreferencesRepository(context: Context) {
@@ -42,6 +46,8 @@ class UserPreferencesRepository(context: Context) {
         val END_OF_DAY_ENABLED = booleanPreferencesKey("end_of_day_enabled")
         val END_OF_DAY_HOUR = intPreferencesKey("end_of_day_hour")
         val END_OF_DAY_MINUTE = intPreferencesKey("end_of_day_minute")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -61,7 +67,13 @@ class UserPreferencesRepository(context: Context) {
                 dailyReminderMinute = prefs[Keys.DAILY_REMINDER_MINUTE] ?: 0,
                 endOfDayNotificationEnabled = prefs[Keys.END_OF_DAY_ENABLED] ?: false,
                 endOfDayNotificationHour = prefs[Keys.END_OF_DAY_HOUR] ?: 22,
-                endOfDayNotificationMinute = prefs[Keys.END_OF_DAY_MINUTE] ?: 0
+                endOfDayNotificationMinute = prefs[Keys.END_OF_DAY_MINUTE] ?: 0,
+                themeMode = prefs[Keys.THEME_MODE]
+                    ?.let { raw -> ThemeMode.entries.firstOrNull { it.name == raw } }
+                    ?: ThemeMode.SYSTEM,
+                accentPalette = prefs[Keys.ACCENT_PALETTE]
+                    ?.let { raw -> AccentPalette.entries.firstOrNull { it.name == raw } }
+                    ?: AccentPalette.SAGE
             )
         }
 
@@ -92,6 +104,18 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.END_OF_DAY_ENABLED] = enabled
             prefs[Keys.END_OF_DAY_HOUR] = hour.coerceIn(0, 23)
             prefs[Keys.END_OF_DAY_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setAccentPalette(palette: AccentPalette) {
+        dataStore.edit { prefs ->
+            prefs[Keys.ACCENT_PALETTE] = palette.name
         }
     }
 }

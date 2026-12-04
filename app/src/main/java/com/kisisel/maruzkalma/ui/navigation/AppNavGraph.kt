@@ -1,6 +1,14 @@
 package com.kisisel.maruzkalma.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -24,30 +32,43 @@ fun AppNavGraph(
     homeViewModel: HomeViewModel
 ) {
     val navController = rememberNavController()
+    val backgroundColor = MaterialTheme.colorScheme.background
 
-    NavHost(
-        navController = navController,
-        startDestination = Routes.HOME
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = backgroundColor
     ) {
-        composable(Routes.HOME) {
-            HomeScreen(
-                viewModel = homeViewModel,
-                onNavigateToSettings = {
-                    navController.navigate(Routes.SETTINGS)
-                }
-            )
-        }
+        NavHost(
+            navController = navController,
+            startDestination = Routes.HOME,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(backgroundColor),
+            enterTransition = { fadeIn(animationSpec = tween(220)) },
+            exitTransition = { fadeOut(animationSpec = tween(180)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(220)) },
+            popExitTransition = { fadeOut(animationSpec = tween(180)) }
+        ) {
+            composable(Routes.HOME) {
+                HomeScreen(
+                    viewModel = homeViewModel,
+                    onNavigateToSettings = {
+                        navController.navigate(Routes.SETTINGS)
+                    }
+                )
+            }
 
-        composable(Routes.SETTINGS) {
-            val settingsViewModel: SettingsViewModel = viewModel(
-                factory = SettingsViewModelFactory(container)
-            )
-            SettingsScreen(
-                viewModel = settingsViewModel,
-                onNavigateBack = {
-                    navController.popBackStack()
-                }
-            )
+            composable(Routes.SETTINGS) {
+                val settingsViewModel: SettingsViewModel = viewModel(
+                    factory = SettingsViewModelFactory(container)
+                )
+                SettingsScreen(
+                    viewModel = settingsViewModel,
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
         }
     }
 }

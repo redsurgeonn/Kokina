@@ -169,23 +169,21 @@ class ExposureRepository(
         currentDateKey: String = DateKeyProvider.todayKey()
     ): Boolean {
         val prefs = preferencesRepository.getPreferencesOnce()
-        val lastActiveDate = prefs.lastActiveDateKey
-        if (lastActiveDate == currentDateKey) {
-            return false
-        }
-
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            taskDao.archiveCompletedOneTimeTasksBeforeDate(
-                currentDateKey = currentDateKey,
-                updatedAt = now
-            )
-        }
-        preferencesRepository.setLastActiveDateKey(currentDateKey)
-        if (lastActiveDate != null) {
-            WidgetUpdater.refreshAll(appContext)
-        }
-        return lastActiveDate != null
+        return DayRolloverLogic.execute(
+            lastActiveDateKey = prefs.lastActiveDateKey,
+            currentDateKey = currentDateKey,
+            archiveCompletedOneTime = { dateKey, updatedAt ->
+                database.withTransaction {
+                    taskDao.archiveCompletedOneTimeTasksBeforeDate(
+                        currentDateKey = dateKey,
+                        updatedAt = updatedAt
+                    )
+                }
+            },
+            disableOffDayMode = { preferencesRepository.setOffDayMode(false) },
+            saveLastActiveDateKey = { preferencesRepository.setLastActiveDateKey(it) },
+            refreshWidgets = { WidgetUpdater.refreshAll(appContext) }
+        )
     }
 
     suspend fun closeDayManually(
@@ -211,5 +209,31 @@ class ExposureRepository(
             endDateKey = endDateKey,
             logs = logs
         )
+    }
+}
+
+internal object DayRolloverLogic {
+    suspend fun execute(
+        lastActiveDateKey: String?,
+        currentDateKey: String,
+        archiveCompletedOneTime: suspend (currentDateKey: String, updatedAt: Long) -> Unit,
+        disableOffDayMode: suspend () -> Unit,
+        saveLastActiveDateKey: suspend (String) -> Unit,
+        refreshWidgets: () -> Unit,
+        nowMillis: () -> Long = { System.currentTimeMillis() }
+    ): Boolean {
+        if (lastActiveDateKey.isNullOrBlank()) {
+            saveLastActiveDateKey(currentDateKey)
+            return false
+        }
+        if (lastActiveDateKey >= currentDateKey) {
+            return false
+        }
+
+        archiveCompletedOneTime(currentDateKey, nowMillis())
+        disableOffDayMode()
+        saveLastActiveDateKey(currentDateKey)
+        refreshWidgets()
+        return true
     }
 }

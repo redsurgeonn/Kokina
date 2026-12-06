@@ -24,8 +24,8 @@ android {
         applicationId = "com.kisisel.maruzkalma"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.6.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -104,4 +104,5 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
+    testImplementation(libs.junit)
 }

@@ -1,5 +1,12 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.6.1 — 2026-12-06
+Hata düzeltme sürümü (`versionCode = 7`, `versionName = "0.6.1"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
+
+### Düzeltmeler
+- **Gece 00:00 Otomatik Off-Day Sıfırlama**: `syncDayRolloverIfNeeded()` içine gün devrinde (`lastActiveDateKey < todayKey`) `setOffDayMode(false)` ve `WidgetUpdater.refreshAll()` çağrısı eklendi; ilk kurulumda (`null`) Off-Day modu korunur.
+- **Birim Testi**: `DayRolloverLogicTest` ile gece yarısı gün devri, ilk kurulum ve aynı gün senaryoları test edildi.
+
 ## v0.6 — 2026-12-05
 Altıncı sürüm (`versionCode = 6`, `versionName = "0.6"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
 

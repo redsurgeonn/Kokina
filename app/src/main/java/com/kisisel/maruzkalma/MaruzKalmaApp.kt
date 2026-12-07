@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma
 
 import android.app.Application
 import com.kisisel.maruzkalma.worker.NotificationHelper
+import com.kisisel.maruzkalma.worker.RoutineReminderScheduler
 import com.kisisel.maruzkalma.worker.WorkScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,12 @@ class MaruzKalmaApp : Application() {
             container.exposureRepository.syncDayRolloverIfNeeded()
             val prefs = container.preferencesRepository.getPreferencesOnce()
             WorkScheduler.syncAllSchedules(this@MaruzKalmaApp, prefs)
+            val activeTasks = container.exposureRepository.getActiveTasksOnce()
+            RoutineReminderScheduler.rescheduleAll(
+                context = this@MaruzKalmaApp,
+                activeTasks = activeTasks,
+                reminders = prefs.routineReminders
+            )
         }
     }
 }

@@ -21,7 +21,10 @@ data class DoableSemanticColors(
     val onRoutines: Color,
     val amberFill: Color,
     val amberEdge: Color,
-    val onAmber: Color
+    val onAmber: Color,
+    val offDay: Color,
+    val offDayEdge: Color,
+    val onOffDay: Color
 )
 
 @Immutable
@@ -51,7 +54,10 @@ val LocalSemanticColors = staticCompositionLocalOf {
         onRoutines = RoutinesEmeraldDarkOn,
         amberFill = AmberDarkFill,
         amberEdge = AmberDarkEdge,
-        onAmber = AmberDarkOn
+        onAmber = AmberDarkOn,
+        offDay = OffDayPurpleDarkFill,
+        offDayEdge = OffDayPurpleDarkEdge,
+        onOffDay = OffDayPurpleDarkOn
     )
 }
 
@@ -90,7 +96,10 @@ fun MaruzKalmaTheme(
             onRoutines = RoutinesEmeraldDarkOn,
             amberFill = AmberDarkFill,
             amberEdge = AmberDarkEdge,
-            onAmber = AmberDarkOn
+            onAmber = AmberDarkOn,
+            offDay = OffDayPurpleDarkFill,
+            offDayEdge = OffDayPurpleDarkEdge,
+            onOffDay = OffDayPurpleDarkOn
         )
     } else {
         DoableSemanticColors(
@@ -102,7 +111,10 @@ fun MaruzKalmaTheme(
             onRoutines = RoutinesEmeraldLightOn,
             amberFill = AmberLightFill,
             amberEdge = AmberLightEdge,
-            onAmber = AmberLightOn
+            onAmber = AmberLightOn,
+            offDay = OffDayPurpleLightFill,
+            offDayEdge = OffDayPurpleLightEdge,
+            onOffDay = OffDayPurpleLightOn
         )
     }
 

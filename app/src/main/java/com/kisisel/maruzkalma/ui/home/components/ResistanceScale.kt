@@ -99,7 +99,8 @@ fun CircularResistanceBadge(
 fun CircularResistanceDial(
     score: Int,
     onScoreChange: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    label: String? = "Başlangıç direnç / erteleme puanı"
 ) {
     val bounded = score.coerceIn(1, 10)
     val tactile = LocalTactileColors.current
@@ -112,11 +113,13 @@ fun CircularResistanceDial(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = "Başlangıç direnç / erteleme puanı",
-            style = MaterialTheme.typography.labelLarge,
-            color = tactile.onSurface
-        )
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = tactile.onSurface
+            )
+        }
 
         Box(
             modifier = Modifier

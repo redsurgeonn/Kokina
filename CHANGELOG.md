@@ -1,5 +1,16 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.7 — 2026-12-07
+Yedinci sürüm (`versionCode = 8`, `versionName = "0.7"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu; yeni kalıcı veriler DataStore JSON alanlarında saklanır).
+
+### Yenilikler ve İyileştirmeler
+- **Kör Zorluk Değerlendirmesi & Bilimsel Geri Bildirim**: Tamamlama penceresinden önceki direnç göstergesi ve değiştirme çubuğu kaldırıldı; kullanıcı çıpalama yanlılığı olmadan yalnızca 1–10 `CircularResistanceDial` ile gerçek zorluğu seçer. Onay sonrası `DoableIsland` 2 satıra yumuşakça genişleyerek 4.5 sn boyunca beklenti ihlali / öz-yeterlik / dayanıklılık geri bildirimi gösterir.
+- **Widget FIFO Değerlendirme Kuyruğu**: Ana ekran widget'larından tik atılan görevler ve mezun olmamış rutinler `pendingEvaluations` FIFO kuyruğuna eklenir (widget'tan tiki geri alınca kuyruktan silinir). Uygulama açıldığında `1 / N` rozetiyle sırayla kör zorluk değerlendirmesi açılır ve puan güncellenir.
+- **Akıllı Alışma Eğrisi & Otomatik Mezuniyet (`HabitGraduationEvaluator`)**: En az 14 tamamlanmış gün, ilk tamamlamadan bu yana ≥ 21 takvim günü, son 7 ortalaması ≤ 4.0 ve son 7'de ≥ 6 sıçrama olmayan rutinler otomatik mezun olup tek tıkla tamamlanır. İlk mezuniyette `DoableIsland` tek seferlik bildirim gösterir. `TaskEditorSheet` içine ilerleme özeti ve `Otomatik / Her zaman sor / Kapalı` kontrolü eklendi.
+- **Off-Day Mat Mor Palet & Uyku (`Zzz`) İkonu**: Nilüfer yaprağı kaldırılıp minimalist tek renkli uyku (`ic_off_day_sleep`) vektörü eklendi; yalnızca Off-Day kapsülü, bilgi şeridi ve kart rozeti için mat mor semantik renk (`offDay` / `offDayEdge`) tanımlandı.
+- **Rutinlere İki Aşamalı Bildirim Zamanlayıcısı**: `TaskEditorSheet` içine rutin hatırlatıcı saati ve takip kontrolü (`Kapalı`, `+1..+4 saat`) eklendi. `RoutineReminderScheduler` + `RoutineReminderReceiver` ile 1. aşama başlangıç ve yapılmadıysa 2. aşama takip bildirimi ("Tamamla" / "Uygulamayı Aç" aksiyonlarıyla), `BOOT_COMPLETED` yeniden kurulumu ve Android 13–16 güvenli alarm/izin uyumu sağlandı.
+- **Birim Testleri**: `HabitGraduationEvaluatorTest` ve `PendingEvaluationQueueTest` eklendi.
+
 ## v0.6.1 — 2026-12-06
 Hata düzeltme sürümü (`versionCode = 7`, `versionName = "0.6.1"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu).
 

@@ -16,9 +16,11 @@ import com.kisisel.maruzkalma.R
 object NotificationHelper {
     const val CHANNEL_DAILY_REMINDER = "daily_reminder_channel"
     const val CHANNEL_END_OF_DAY = "end_of_day_channel"
+    const val CHANNEL_ROUTINE_REMINDER = "routine_reminder_channel"
 
     private const val NOTIFICATION_ID_DAILY_REMINDER = 1001
     private const val NOTIFICATION_ID_END_OF_DAY = 1002
+    private const val NOTIFICATION_ID_ROUTINE_BASE = 2000
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -40,8 +42,17 @@ object NotificationHelper {
             description = "Günü yargısız bir şekilde kapatmak için nazik akşam hatırlatması."
         }
 
+        val routineChannel = NotificationChannel(
+            CHANNEL_ROUTINE_REMINDER,
+            "Rutin Hatırlatıcıları",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Rutin başlangıç ve takip kontrolü bildirimleri."
+        }
+
         manager.createNotificationChannel(reminderChannel)
         manager.createNotificationChannel(endOfDayChannel)
+        manager.createNotificationChannel(routineChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -86,6 +97,65 @@ object NotificationHelper {
 
         NotificationManagerCompat.from(context)
             .notify(NOTIFICATION_ID_END_OF_DAY, notification)
+    }
+
+    fun showRoutinePrimaryReminder(
+        context: Context,
+        taskId: Long,
+        taskTitle: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val notificationId = NOTIFICATION_ID_ROUTINE_BASE + (taskId % 10_000L).toInt()
+        val notification = NotificationCompat.Builder(context, CHANNEL_ROUTINE_REMINDER)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Doable")
+            .setContentText("Bugün $taskTitle zamanın geldi")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(createLaunchPendingIntent(context))
+            .build()
+
+        NotificationManagerCompat.from(context).notify(notificationId, notification)
+    }
+
+    fun showRoutineFollowUpReminder(
+        context: Context,
+        taskId: Long,
+        taskTitle: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val notificationId = NOTIFICATION_ID_ROUTINE_BASE + 10_000 + (taskId % 10_000L).toInt()
+        val completeIntent = Intent(context, RoutineReminderReceiver::class.java).apply {
+            action = RoutineReminderScheduler.ACTION_COMPLETE_FROM_NOTIFICATION
+            putExtra(RoutineReminderScheduler.EXTRA_TASK_ID, taskId)
+            putExtra(RoutineReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val completePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId,
+            completeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val openPendingIntent = createLaunchPendingIntent(context)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ROUTINE_REMINDER)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Doable")
+            .setContentText("Bugün $taskTitle yaptın mı?")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(0, "Tamamla", completePendingIntent)
+
+        if (openPendingIntent != null) {
+            builder.addAction(0, "Uygulamayı Aç", openPendingIntent)
+        }
+
+        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
     }
 
     private fun createLaunchPendingIntent(context: Context): PendingIntent? {

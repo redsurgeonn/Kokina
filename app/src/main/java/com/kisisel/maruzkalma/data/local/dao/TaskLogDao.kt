@@ -59,6 +59,25 @@ interface TaskLogDao {
 
     @Query(
         """
+        SELECT * FROM task_logs
+        WHERE taskId = :taskId
+          AND status = 'COMPLETED'
+        ORDER BY dateKey ASC, loggedAt ASC
+        """
+    )
+    suspend fun getCompletedLogsForTaskOnce(taskId: Long): List<TaskLogEntity>
+
+    @Query(
+        """
+        UPDATE task_logs
+        SET postDifficultyScore = :postDifficultyScore
+        WHERE id = :logId
+        """
+    )
+    suspend fun updatePostDifficultyById(logId: Long, postDifficultyScore: Int): Int
+
+    @Query(
+        """
         DELETE FROM task_logs
         WHERE taskId = :taskId
           AND dateKey = :dateKey

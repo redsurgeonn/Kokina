@@ -2,7 +2,11 @@ package com.kisisel.maruzkalma.ui.home
 
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
+import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
+import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.timer.RunningFocusTimer
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
@@ -22,8 +26,11 @@ data class ActiveStartFlow(
 
 data class ActiveCompleteFlow(
     val task: TaskEntity,
-    val preTensionFromStart: Int?,
-    val usedTimerMinutes: Int?
+    val lockedPreResistance: Int,
+    val usedTimerMinutes: Int?,
+    val pendingEvaluationItem: PendingEvaluationItem? = null,
+    val queuePosition: Int? = null,
+    val queueTotal: Int? = null
 )
 
 data class ActiveSkipFlow(
@@ -33,7 +40,10 @@ data class ActiveSkipFlow(
 
 data class ActiveEditorFlow(
     val editingTask: TaskEntity?,
-    val defaultType: TaskType
+    val defaultType: TaskType,
+    val graduationStatus: HabitGraduationStatus? = null,
+    val trackingMode: HabitTrackingMode = HabitTrackingMode.AUTO,
+    val reminderConfig: RoutineReminderConfig = RoutineReminderConfig()
 )
 
 data class HomeUiState(

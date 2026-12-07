@@ -6,12 +6,16 @@ import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
+import com.kisisel.maruzkalma.domain.habit.HabitGraduationEvaluator
+import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.report.WeeklyReportFormatter
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.widget.WidgetUpdater
+import com.kisisel.maruzkalma.worker.RoutineReminderScheduler
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -79,7 +83,26 @@ class ExposureRepository(
 
     suspend fun archiveTask(taskId: Long) {
         taskDao.archiveTask(taskId = taskId, updatedAt = System.currentTimeMillis())
+        RoutineReminderScheduler.cancelAllForTask(appContext, taskId)
+        preferencesRepository.cleanupTaskPreferences(taskId)
         WidgetUpdater.refreshAll(appContext)
+    }
+
+    suspend fun getTaskByIdOnce(taskId: Long): TaskEntity? = taskDao.getTaskById(taskId)
+
+    suspend fun getActiveTasksOnce(): List<TaskEntity> =
+        taskDao.getActiveTasksByTypeOnce(TaskType.DAILY_ROUTINE) +
+            taskDao.getActiveTasksByTypeOnce(TaskType.ONE_TIME)
+
+    suspend fun getCompletedLogsForTaskOnce(taskId: Long): List<TaskLogEntity> =
+        taskLogDao.getCompletedLogsForTaskOnce(taskId)
+
+    suspend fun isTaskHandledOnDate(
+        taskId: Long,
+        dateKey: String = DateKeyProvider.todayKey()
+    ): Boolean {
+        val todayLogs = taskLogDao.getLogsForDateOnce(dateKey)
+        return todayLogs.any { it.taskId == taskId }
     }
 
     suspend fun completeTask(
@@ -103,6 +126,8 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
+        preferencesRepository.removePendingEvaluation(task.id, dateKey)
         WidgetUpdater.refreshAll(appContext)
     }
 
@@ -126,6 +151,7 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
         WidgetUpdater.refreshAll(appContext)
     }
 
@@ -140,22 +166,95 @@ class ExposureRepository(
         }
         if (hasCompletedToday) {
             taskLogDao.deleteCompletedLogsForTaskOnDate(taskId = taskId, dateKey = dateKey)
+            preferencesRepository.removePendingEvaluation(taskId = taskId, dateKey = dateKey)
         } else {
-            val score = task.resistanceScore.coerceIn(1, 10)
-            val log = TaskLogEntity(
-                taskId = task.id,
-                taskTitleSnapshot = task.title,
-                taskTypeSnapshot = task.type,
-                dateKey = dateKey,
-                status = LogStatus.COMPLETED,
-                preTensionScore = score,
-                postDifficultyScore = score,
-                usedTimerMinutes = null,
-                skipReason = null,
-                loggedAt = System.currentTimeMillis()
-            )
-            taskLogDao.insert(log)
+            completeExternallyInternal(task = task, dateKey = dateKey)
         }
+        WidgetUpdater.refreshAll(appContext)
+    }
+
+    suspend fun completeTaskFromExternal(
+        taskId: Long,
+        dateKey: String = DateKeyProvider.todayKey()
+    ) {
+        val task = taskDao.getTaskById(taskId) ?: return
+        val todayLogs = taskLogDao.getLogsForDateOnce(dateKey)
+        val alreadyCompleted = todayLogs.any {
+            it.taskId == taskId && it.status == LogStatus.COMPLETED
+        }
+        if (!alreadyCompleted) {
+            completeExternallyInternal(task = task, dateKey = dateKey)
+            WidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    private suspend fun completeExternallyInternal(
+        task: TaskEntity,
+        dateKey: String
+    ) {
+        val now = System.currentTimeMillis()
+        val preScore = task.resistanceScore.coerceIn(1, 10)
+        val prefs = preferencesRepository.getPreferencesOnce()
+
+        var shouldEnqueue = true
+        var postScore = preScore
+
+        if (task.type == TaskType.DAILY_ROUTINE) {
+            val mode = prefs.routineTrackingModes[task.id] ?: HabitTrackingMode.AUTO
+            val pastLogs = taskLogDao.getCompletedLogsForTaskOnce(task.id)
+            val status = HabitGraduationEvaluator.evaluate(
+                logs = pastLogs,
+                fallbackResistance = preScore
+            )
+            if (!status.shouldAskDifficulty(mode)) {
+                shouldEnqueue = false
+                postScore = status.settledDifficultyScore
+            }
+        }
+
+        val log = TaskLogEntity(
+            taskId = task.id,
+            taskTitleSnapshot = task.title,
+            taskTypeSnapshot = task.type,
+            dateKey = dateKey,
+            status = LogStatus.COMPLETED,
+            preTensionScore = preScore,
+            postDifficultyScore = postScore,
+            usedTimerMinutes = null,
+            skipReason = null,
+            loggedAt = now
+        )
+        taskLogDao.insert(log)
+        RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
+
+        if (shouldEnqueue) {
+            preferencesRepository.enqueuePendingEvaluation(
+                PendingEvaluationItem(
+                    taskId = task.id,
+                    completedAtMillis = now,
+                    preResistanceSnapshot = preScore,
+                    dateKey = dateKey
+                )
+            )
+        }
+    }
+
+    suspend fun updatePendingEvaluationPostDifficulty(
+        item: PendingEvaluationItem,
+        postDifficultyScore: Int
+    ) {
+        val targetDateKey = item.dateKey.ifBlank { DateKeyProvider.todayKey() }
+        val dayLogs = taskLogDao.getLogsForDateOnce(targetDateKey)
+        val matchingLog = dayLogs.firstOrNull {
+            it.taskId == item.taskId && it.status == LogStatus.COMPLETED
+        }
+        if (matchingLog != null) {
+            taskLogDao.updatePostDifficultyById(
+                logId = matchingLog.id,
+                postDifficultyScore = postDifficultyScore.coerceIn(1, 10)
+            )
+        }
+        preferencesRepository.removePendingEvaluationItem(item)
         WidgetUpdater.refreshAll(appContext)
     }
 

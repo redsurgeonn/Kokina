@@ -44,6 +44,15 @@ val AmberLightFill = Color(0xFFD98A0F)
 val AmberLightEdge = Color(0xFFA36304)
 val AmberLightOn = Color(0xFFFFFFFF)
 
+// Off-Day özel mat mor semantik renkleri (yalnızca Off-Day kapsülü, şeridi ve rozeti)
+val OffDayPurpleDarkFill = Color(0xFF8E72E8)
+val OffDayPurpleDarkEdge = Color(0xFF5E44B5)
+val OffDayPurpleDarkOn = Color(0xFFFFFFFF)
+
+val OffDayPurpleLightFill = Color(0xFF7557D6)
+val OffDayPurpleLightEdge = Color(0xFF5036A6)
+val OffDayPurpleLightOn = Color(0xFFFFFFFF)
+
 // Direnç skalası renkleri (1-3 Zümrüt, 4-6 Kehribar, 7-10 Koyu Mercan/Terrakota)
 val ResistanceLowColor = Color(0xFF2EB872)
 val ResistanceMediumColor = Color(0xFFF5A623)

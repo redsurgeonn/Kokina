@@ -1,8 +1,20 @@
 package com.kisisel.maruzkalma.ui.home.components
 
+import android.Manifest
+import android.app.TimePickerDialog
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,21 +47,39 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
+import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
+import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
+import com.kisisel.maruzkalma.ui.components.TactileCard
+import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
+import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
+import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
+import com.kisisel.maruzkalma.worker.NotificationHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class
+)
 @Composable
 fun TaskEditorSheet(
     editingTask: TaskEntity?,
     defaultType: TaskType = TaskType.ONE_TIME,
+    graduationStatus: HabitGraduationStatus? = null,
+    initialTrackingMode: HabitTrackingMode = HabitTrackingMode.AUTO,
+    initialReminderConfig: RoutineReminderConfig = RoutineReminderConfig(),
     onDismiss: () -> Unit,
     onSave: (
         editingTaskId: Long?,
@@ -57,10 +88,16 @@ fun TaskEditorSheet(
         resistanceScore: Int,
         smallestFirstStep: String?,
         isOffDayTask: Boolean,
-        isWeeklyFocus: Boolean
+        isWeeklyFocus: Boolean,
+        trackingMode: HabitTrackingMode,
+        reminderConfig: RoutineReminderConfig
     ) -> Unit,
     onArchive: (Long) -> Unit
 ) {
+    val context = LocalContext.current
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+
     var title by remember(editingTask) { mutableStateOf(editingTask?.title ?: "") }
     var type by remember(editingTask, defaultType) {
         mutableStateOf(editingTask?.type ?: defaultType)
@@ -76,6 +113,29 @@ fun TaskEditorSheet(
     }
     var isWeeklyFocus by remember(editingTask) {
         mutableStateOf(editingTask?.isWeeklyFocus ?: false)
+    }
+    var trackingMode by remember(editingTask, initialTrackingMode) {
+        mutableStateOf(initialTrackingMode)
+    }
+    var reminderEnabled by remember(editingTask, initialReminderConfig) {
+        mutableStateOf(initialReminderConfig.enabled)
+    }
+    var reminderHour by remember(editingTask, initialReminderConfig) {
+        mutableIntStateOf(initialReminderConfig.hour.coerceIn(0, 23))
+    }
+    var reminderMinute by remember(editingTask, initialReminderConfig) {
+        mutableIntStateOf(initialReminderConfig.minute.coerceIn(0, 59))
+    }
+    var followUpOffsetHours by remember(editingTask, initialReminderConfig) {
+        mutableIntStateOf(initialReminderConfig.followUpOffsetHours.coerceIn(0, 4))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            reminderEnabled = true
+        }
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -175,6 +235,150 @@ fun TaskEditorSheet(
                 onCheckedChange = { isWeeklyFocus = it }
             )
 
+            if (type == TaskType.DAILY_ROUTINE) {
+                TactileCard(
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Zorluk Takibi",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = tactile.onSurface
+                        )
+                        if (graduationStatus != null) {
+                            Text(
+                                text = graduationStatus.progressSummaryTr(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tactile.onSurfaceVariant
+                            )
+                        }
+                        TactileSegmentedControl(
+                            options = HabitTrackingMode.entries,
+                            selected = trackingMode,
+                            onSelect = { trackingMode = it },
+                            labelProvider = { it.labelTr },
+                            activeFillProvider = { semantic.routinesFill },
+                            activeEdgeProvider = { semantic.routinesEdge },
+                            onActiveProvider = { semantic.onRoutines }
+                        )
+                    }
+                }
+
+                TactileCard(
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        EditorSwitchRow(
+                            title = "Hatırlatıcı",
+                            subtitle = "Başlangıç ve takip kontrol bildirimi",
+                            checked = reminderEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    notificationPermissionLauncher.launch(
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    )
+                                } else {
+                                    reminderEnabled = enabled
+                                }
+                            }
+                        )
+
+                        if (reminderEnabled) {
+                            val timeShape = RoundedCornerShape(10.dp)
+                            val formattedTime = "%02d:%02d".format(reminderHour, reminderMinute)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Ana hatırlatma saati",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(timeShape)
+                                        .background(tactile.surfaceVariant)
+                                        .border(1.5.dp, semantic.routinesEdge, timeShape)
+                                        .clickable {
+                                            TimePickerDialog(
+                                                context,
+                                                { _, h, m ->
+                                                    reminderHour = h
+                                                    reminderMinute = m
+                                                },
+                                                reminderHour,
+                                                reminderMinute,
+                                                true
+                                            ).show()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = formattedTime,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tactile.onSurface
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Takip kontrolü (yapılmadıysa)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                                val offsetOptions = listOf(
+                                    0 to "Kapalı",
+                                    1 to "+1 saat",
+                                    2 to "+2 saat",
+                                    3 to "+3 saat",
+                                    4 to "+4 saat"
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    offsetOptions.forEach { (hours, label) ->
+                                        val selected = followUpOffsetHours == hours
+                                        val chipShape = RoundedCornerShape(10.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(chipShape)
+                                                .background(
+                                                    if (selected) semantic.routinesFill else tactile.surfaceVariant
+                                                )
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (selected) semantic.routinesEdge else tactile.cardBorder,
+                                                    shape = chipShape
+                                                )
+                                                .clickable { followUpOffsetHours = hours }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) semantic.onRoutines else tactile.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -199,7 +403,14 @@ fun TaskEditorSheet(
                             resistanceScore,
                             smallestStep,
                             isOffDayTask,
-                            isWeeklyFocus
+                            isWeeklyFocus,
+                            trackingMode,
+                            RoutineReminderConfig(
+                                enabled = reminderEnabled,
+                                hour = reminderHour,
+                                minute = reminderMinute,
+                                followUpOffsetHours = followUpOffsetHours
+                            )
                         )
                     },
                     enabled = title.trim().isNotEmpty(),

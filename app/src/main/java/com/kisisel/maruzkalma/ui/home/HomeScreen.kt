@@ -243,34 +243,49 @@ fun HomeScreen(
                     },
                     actions = {
                         val offDayShape = RoundedCornerShape(12.dp)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .clip(offDayShape)
-                                .background(
-                                    if (state.isOffDayMode) semantic.routinesFill else tactile.surfaceVariant
-                                )
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (state.isOffDayMode) semantic.routinesEdge else tactile.cardBorder,
-                                    shape = offDayShape
-                                )
-                                .clickable { viewModel.toggleOffDayMode(!state.isOffDayMode) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        Box(
+                            modifier = Modifier.clickable {
+                                viewModel.toggleOffDayMode(!state.isOffDayMode)
+                            }
                         ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_off_day_lilypad),
-                                contentDescription = "Off-Day Modu",
-                                tint = if (state.isOffDayMode) semantic.onRoutines else Color.Unspecified,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Off-Day",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (state.isOffDayMode) semantic.onRoutines else tactile.onSurfaceVariant
-                            )
+                            if (state.isOffDayMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .padding(top = 3.5.dp)
+                                        .clip(offDayShape)
+                                        .background(semantic.offDayEdge)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .padding(bottom = if (state.isOffDayMode) 3.5.dp else 0.dp)
+                                    .clip(offDayShape)
+                                    .background(
+                                        if (state.isOffDayMode) semantic.offDay else tactile.surfaceVariant
+                                    )
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = if (state.isOffDayMode) semantic.offDayEdge else tactile.cardBorder,
+                                        shape = offDayShape
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                                    contentDescription = "Off-Day Modu",
+                                    tint = if (state.isOffDayMode) semantic.onOffDay else semantic.offDay,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Off-Day",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (state.isOffDayMode) semantic.onOffDay else tactile.onSurfaceVariant
+                                )
+                            }
                         }
 
                         IconButton(onClick = onNavigateToPerformance) {
@@ -337,22 +352,36 @@ fun HomeScreen(
 
                 if (state.isOffDayMode) {
                     item(key = "off_day_banner") {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = tactile.surfaceVariant,
+                        TactileCard(
+                            containerColor = semantic.offDay,
+                            borderColor = semantic.offDayEdge,
+                            edgeColor = semantic.offDayEdge,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Düşük enerji modu açık · Yalnızca hafif Off-Day adımları gösteriliyor" +
-                                    if (state.hiddenHeavyTaskCount > 0) {
-                                        " (${state.hiddenHeavyTaskCount} ağır adım gizli)."
-                                    } else {
-                                        "."
-                                    },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tactile.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                                    contentDescription = null,
+                                    tint = semantic.onOffDay,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Düşük enerji modu açık · Yalnızca hafif Off-Day adımları gösteriliyor" +
+                                        if (state.hiddenHeavyTaskCount > 0) {
+                                            " (${state.hiddenHeavyTaskCount} ağır adım gizli)."
+                                        } else {
+                                            "."
+                                        },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = semantic.onOffDay
+                                )
+                            }
                         }
                     }
                 }
@@ -461,14 +490,14 @@ fun HomeScreen(
         CompleteDialog(
             flow = flow,
             onDismiss = viewModel::dismissCompleteFlow,
-            onConfirm = { preScore, postScore ->
+            onConfirm = { postScore ->
                 val hapticFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     HapticFeedbackConstants.CONFIRM
                 } else {
                     HapticFeedbackConstants.LONG_PRESS
                 }
                 view.performHapticFeedback(hapticFlag)
-                viewModel.confirmComplete(flow, preScore, postScore)
+                viewModel.confirmComplete(flow, postScore)
             }
         )
     }
@@ -487,8 +516,24 @@ fun HomeScreen(
         TaskEditorSheet(
             editingTask = flow.editingTask,
             defaultType = flow.defaultType,
+            graduationStatus = flow.graduationStatus,
+            initialTrackingMode = flow.trackingMode,
+            initialReminderConfig = flow.reminderConfig,
             onDismiss = viewModel::dismissEditor,
-            onSave = viewModel::saveTask,
+            onSave = { editingTaskId, title, type, resistanceScore, smallestFirstStep, isOffDayTask, isWeeklyFocus, trackingMode, reminderConfig ->
+                viewModel.saveTask(
+                    context = context,
+                    editingTaskId = editingTaskId,
+                    title = title,
+                    type = type,
+                    resistanceScore = resistanceScore,
+                    smallestFirstStep = smallestFirstStep,
+                    isOffDayTask = isOffDayTask,
+                    isWeeklyFocus = isWeeklyFocus,
+                    trackingMode = trackingMode,
+                    reminderConfig = reminderConfig
+                )
+            },
             onArchive = viewModel::archiveTask
         )
     }

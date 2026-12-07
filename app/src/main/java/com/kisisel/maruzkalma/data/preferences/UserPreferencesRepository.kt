@@ -9,11 +9,18 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationQueue
+import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
+import com.kisisel.maruzkalma.domain.reminder.RoutineReminderJson
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.IOException
 
 private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -33,7 +40,11 @@ data class UserPreferences(
     val dailyScoreTarget: Int = RECOMMENDED_DAILY_TARGET,
     val weeklyScoreTarget: Int = RECOMMENDED_WEEKLY_TARGET,
     val monthlyScoreTarget: Int = RECOMMENDED_MONTHLY_TARGET,
-    val yearlyScoreTarget: Int = RECOMMENDED_YEARLY_TARGET
+    val yearlyScoreTarget: Int = RECOMMENDED_YEARLY_TARGET,
+    val pendingEvaluations: List<PendingEvaluationItem> = emptyList(),
+    val routineReminders: Map<Long, RoutineReminderConfig> = emptyMap(),
+    val routineTrackingModes: Map<Long, HabitTrackingMode> = emptyMap(),
+    val graduatedNotifiedTaskIds: Set<Long> = emptySet()
 ) {
     companion object {
         const val RECOMMENDED_DAILY_TARGET = 150
@@ -60,6 +71,15 @@ class UserPreferencesRepository(context: Context) {
         val WEEKLY_SCORE_TARGET = intPreferencesKey("weekly_score_target")
         val MONTHLY_SCORE_TARGET = intPreferencesKey("monthly_score_target")
         val YEARLY_SCORE_TARGET = intPreferencesKey("yearly_score_target")
+        val PENDING_EVALUATIONS_JSON = stringPreferencesKey("pending_evaluations_json")
+        val ROUTINE_REMINDERS_JSON = stringPreferencesKey("routine_reminders_json")
+        val ROUTINE_TRACKING_MODES_JSON = stringPreferencesKey("routine_tracking_modes_json")
+        val GRADUATED_NOTIFIED_IDS_JSON = stringPreferencesKey("graduated_notified_ids_json")
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -88,7 +108,11 @@ class UserPreferencesRepository(context: Context) {
                 monthlyScoreTarget = (prefs[Keys.MONTHLY_SCORE_TARGET]
                     ?: UserPreferences.RECOMMENDED_MONTHLY_TARGET).coerceIn(500, 50000),
                 yearlyScoreTarget = (prefs[Keys.YEARLY_SCORE_TARGET]
-                    ?: UserPreferences.RECOMMENDED_YEARLY_TARGET).coerceIn(1000, 500000)
+                    ?: UserPreferences.RECOMMENDED_YEARLY_TARGET).coerceIn(1000, 500000),
+                pendingEvaluations = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON]),
+                routineReminders = RoutineReminderJson.decodeMap(prefs[Keys.ROUTINE_REMINDERS_JSON]),
+                routineTrackingModes = decodeTrackingModes(prefs[Keys.ROUTINE_TRACKING_MODES_JSON]),
+                graduatedNotifiedTaskIds = decodeLongSet(prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON])
             )
         }
 
@@ -159,5 +183,118 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.MONTHLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_MONTHLY_TARGET
             prefs[Keys.YEARLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_YEARLY_TARGET
         }
+    }
+
+    suspend fun enqueuePendingEvaluation(item: PendingEvaluationItem) {
+        dataStore.edit { prefs ->
+            val current = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON])
+            val updated = PendingEvaluationQueue.enqueue(current, item)
+            prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(updated)
+        }
+    }
+
+    suspend fun removePendingEvaluation(taskId: Long, dateKey: String? = null) {
+        dataStore.edit { prefs ->
+            val current = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON])
+            val updated = PendingEvaluationQueue.removeByTaskId(current, taskId, dateKey)
+            prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(updated)
+        }
+    }
+
+    suspend fun removePendingEvaluationItem(item: PendingEvaluationItem) {
+        dataStore.edit { prefs ->
+            val current = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON])
+            val updated = current.filterNot {
+                it.taskId == item.taskId && it.completedAtMillis == item.completedAtMillis
+            }
+            prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(updated)
+        }
+    }
+
+    suspend fun setRoutineReminder(taskId: Long, config: RoutineReminderConfig?) {
+        dataStore.edit { prefs ->
+            val current = RoutineReminderJson.decodeMap(prefs[Keys.ROUTINE_REMINDERS_JSON]).toMutableMap()
+            if (config == null) {
+                current.remove(taskId)
+            } else {
+                current[taskId] = config.copy(
+                    hour = config.hour.coerceIn(0, 23),
+                    minute = config.minute.coerceIn(0, 59),
+                    followUpOffsetHours = config.followUpOffsetHours.coerceIn(0, 4)
+                )
+            }
+            prefs[Keys.ROUTINE_REMINDERS_JSON] = RoutineReminderJson.encodeMap(current)
+        }
+    }
+
+    suspend fun setRoutineTrackingMode(taskId: Long, mode: HabitTrackingMode) {
+        dataStore.edit { prefs ->
+            val current = decodeTrackingModes(prefs[Keys.ROUTINE_TRACKING_MODES_JSON]).toMutableMap()
+            if (mode == HabitTrackingMode.AUTO) {
+                current.remove(taskId)
+            } else {
+                current[taskId] = mode
+            }
+            prefs[Keys.ROUTINE_TRACKING_MODES_JSON] = encodeTrackingModes(current)
+        }
+    }
+
+    suspend fun markRoutineGraduationNotified(taskId: Long) {
+        dataStore.edit { prefs ->
+            val current = decodeLongSet(prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON]).toMutableSet()
+            current.add(taskId)
+            prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON] = encodeLongSet(current)
+        }
+    }
+
+    suspend fun cleanupTaskPreferences(taskId: Long) {
+        dataStore.edit { prefs ->
+            val pending = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON])
+            prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(
+                PendingEvaluationQueue.removeByTaskId(pending, taskId)
+            )
+            val reminders = RoutineReminderJson.decodeMap(prefs[Keys.ROUTINE_REMINDERS_JSON]).toMutableMap()
+            if (reminders.remove(taskId) != null) {
+                prefs[Keys.ROUTINE_REMINDERS_JSON] = RoutineReminderJson.encodeMap(reminders)
+            }
+            val modes = decodeTrackingModes(prefs[Keys.ROUTINE_TRACKING_MODES_JSON]).toMutableMap()
+            if (modes.remove(taskId) != null) {
+                prefs[Keys.ROUTINE_TRACKING_MODES_JSON] = encodeTrackingModes(modes)
+            }
+            val notified = decodeLongSet(prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON]).toMutableSet()
+            if (notified.remove(taskId)) {
+                prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON] = encodeLongSet(notified)
+            }
+        }
+    }
+
+    private fun encodeTrackingModes(map: Map<Long, HabitTrackingMode>): String {
+        val stringMap = map.mapKeys { it.key.toString() }.mapValues { it.value.name }
+        return json.encodeToString(stringMap)
+    }
+
+    private fun decodeTrackingModes(rawJson: String?): Map<Long, HabitTrackingMode> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, String>>(rawJson)
+                .mapNotNull { (k, v) ->
+                    val id = k.toLongOrNull() ?: return@mapNotNull null
+                    val mode = HabitTrackingMode.entries.firstOrNull { it.name == v }
+                        ?: return@mapNotNull null
+                    id to mode
+                }
+                .toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeLongSet(set: Set<Long>): String {
+        return json.encodeToString(set.toList())
+    }
+
+    private fun decodeLongSet(rawJson: String?): Set<Long> {
+        if (rawJson.isNullOrBlank()) return emptySet()
+        return runCatching {
+            json.decodeFromString<List<Long>>(rawJson).toSet()
+        }.getOrDefault(emptySet())
     }
 }

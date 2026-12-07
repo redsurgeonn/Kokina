@@ -1,6 +1,7 @@
 package com.kisisel.maruzkalma.ui.home.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -43,6 +44,7 @@ import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
 sealed interface IslandBanner {
     data class Completed(val text: String) : IslandBanner
+    data object HabitGraduated : IslandBanner
     data class Skipped(val showOffDayAction: Boolean) : IslandBanner
     data object OffDayActivated : IslandBanner
 }
@@ -79,15 +81,16 @@ fun DoableIsland(
         val accentBorder = when {
             minimizedTimer != null -> semantic.amberEdge
             banner is IslandBanner.Completed -> semantic.amberEdge
-            banner is IslandBanner.OffDayActivated -> semantic.routinesEdge
+            banner is IslandBanner.HabitGraduated -> semantic.routinesEdge
+            banner is IslandBanner.OffDayActivated -> semantic.offDayEdge
             else -> tactile.cardBorder
         }
 
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().animateContentSize()) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(top = 3.dp)
+                    .padding(top = 3.5.dp)
                     .clip(shape)
                     .background(accentBorder)
             )
@@ -95,7 +98,7 @@ fun DoableIsland(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 3.dp)
+                    .padding(bottom = 3.5.dp)
                     .clip(shape)
                     .background(tactile.cardBackground)
                     .border(1.5.dp, accentBorder, shape)
@@ -161,7 +164,10 @@ fun DoableIsland(
                     }
 
                     banner is IslandBanner.Completed -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             DoableFrogMascot(
                                 mood = FrogMood.PROUD,
                                 modifier = Modifier.size(28.dp)
@@ -171,7 +177,32 @@ fun DoableIsland(
                                 text = banner.text,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = tactile.onSurface
+                                color = tactile.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    banner is IslandBanner.HabitGraduated -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            DoableFrogMascot(
+                                mood = FrogMood.PROUD,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Alışkanlık oturdu • Artık tek tıkla tamamlanacak",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tactile.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -196,16 +227,16 @@ fun DoableIsland(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(tactile.surfaceVariant)
-                                    .border(1.dp, tactile.cardBorder, RoundedCornerShape(10.dp))
+                                    .background(semantic.offDay)
+                                    .border(1.5.dp, semantic.offDayEdge, RoundedCornerShape(10.dp))
                                     .clickable(onClick = onEnableOffDayFromSkip)
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.ic_off_day_lilypad),
+                                        painter = painterResource(id = R.drawable.ic_off_day_sleep),
                                         contentDescription = null,
-                                        tint = Color.Unspecified,
+                                        tint = semantic.onOffDay,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -213,7 +244,7 @@ fun DoableIsland(
                                         text = "Off-Day",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = tactile.onSurface
+                                        color = semantic.onOffDay
                                     )
                                 }
                             }

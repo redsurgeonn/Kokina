@@ -8,15 +8,20 @@ import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
+import com.kisisel.maruzkalma.domain.evaluation.EvaluationFeedbackGenerator
+import com.kisisel.maruzkalma.domain.habit.HabitGraduationEvaluator
+import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.score.ScoreCalculator
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.timer.FocusTimerService
 import com.kisisel.maruzkalma.timer.FocusTimerStateHolder
 import com.kisisel.maruzkalma.timer.RunningFocusTimer
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
+import com.kisisel.maruzkalma.worker.RoutineReminderScheduler
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,6 +46,8 @@ class HomeViewModel(
     private val dialogStateFlow = MutableStateFlow(DialogState())
     private val islandBannerFlow = MutableStateFlow<IslandBanner?>(null)
     private var bannerJob: Job? = null
+    private var suppressQueueUntilResume: Boolean = false
+    private var pendingQueueSessionTotal: Int = 0
 
     private val todayLogsFlow = currentDateKeyFlow.flatMapLatest { dateKey ->
         repository.observeLogsForDate(dateKey)
@@ -143,6 +150,7 @@ class HomeViewModel(
     )
 
     fun onForegroundResumed() {
+        suppressQueueUntilResume = false
         viewModelScope.launch {
             val today = DateKeyProvider.todayKey()
             val rolledOver = repository.syncDayRolloverIfNeeded(today)
@@ -150,6 +158,7 @@ class HomeViewModel(
             if (rolledOver) {
                 showSnackbar("Yeni gün temiz bir panoyla başladı.")
             }
+            openNextPendingEvaluationIfNeeded(resetSessionTotal = true)
         }
     }
 
@@ -195,16 +204,12 @@ class HomeViewModel(
         task: TaskEntity,
         preTensionScore: Int
     ) {
-        dialogStateFlow.update {
-            it.copy(
-                startFlow = null,
-                completeFlow = ActiveCompleteFlow(
-                    task = task,
-                    preTensionFromStart = preTensionScore,
-                    usedTimerMinutes = null
-                )
-            )
-        }
+        dialogStateFlow.update { it.copy(startFlow = null) }
+        requestCompleteOrAutoGraduate(
+            task = task,
+            lockedPreResistance = preTensionScore,
+            usedTimerMinutes = null
+        )
     }
 
     fun toggleTimerPause(context: Context) {
@@ -226,15 +231,11 @@ class HomeViewModel(
     fun finishTimerToComplete(context: Context, timer: RunningFocusTimer) {
         FocusTimerService.stop(context)
         val task = findTaskById(timer.taskId) ?: return
-        dialogStateFlow.update {
-            it.copy(
-                completeFlow = ActiveCompleteFlow(
-                    task = task,
-                    preTensionFromStart = timer.preTensionScore,
-                    usedTimerMinutes = timer.durationMinutes
-                )
-            )
-        }
+        requestCompleteOrAutoGraduate(
+            task = task,
+            lockedPreResistance = timer.preTensionScore,
+            usedTimerMinutes = timer.durationMinutes
+        )
     }
 
     fun finishTimerToSkip(context: Context, timer: RunningFocusTimer) {
@@ -256,58 +257,59 @@ class HomeViewModel(
     }
 
     fun openDirectComplete(task: TaskEntity) {
-        dialogStateFlow.update {
-            it.copy(
-                completeFlow = ActiveCompleteFlow(
-                    task = task,
-                    preTensionFromStart = null,
-                    usedTimerMinutes = null
-                )
-            )
-        }
+        requestCompleteOrAutoGraduate(
+            task = task,
+            lockedPreResistance = task.resistanceScore,
+            usedTimerMinutes = null
+        )
     }
 
     fun dismissCompleteFlow() {
+        val currentFlow = dialogStateFlow.value.completeFlow
+        if (currentFlow?.pendingEvaluationItem != null) {
+            suppressQueueUntilResume = true
+        }
         dialogStateFlow.update { it.copy(completeFlow = null) }
     }
 
     fun confirmComplete(
         flow: ActiveCompleteFlow,
-        preTensionScore: Int,
         postDifficultyScore: Int
     ) {
+        val boundedPost = postDifficultyScore.coerceIn(1, 10)
+        val lockedPre = flow.lockedPreResistance.coerceIn(1, 10)
+
         viewModelScope.launch {
-            repository.completeTask(
-                task = flow.task,
-                preTensionScore = preTensionScore,
-                postDifficultyScore = postDifficultyScore,
-                usedTimerMinutes = flow.usedTimerMinutes,
-                dateKey = currentDateKeyFlow.value
-            )
+            if (flow.pendingEvaluationItem != null) {
+                repository.updatePendingEvaluationPostDifficulty(
+                    item = flow.pendingEvaluationItem,
+                    postDifficultyScore = boundedPost
+                )
+            } else {
+                repository.completeTask(
+                    task = flow.task,
+                    preTensionScore = lockedPre,
+                    postDifficultyScore = boundedPost,
+                    usedTimerMinutes = flow.usedTimerMinutes,
+                    dateKey = currentDateKeyFlow.value
+                )
+            }
             dialogStateFlow.update { it.copy(completeFlow = null) }
 
-            val earned = ScoreCalculator.scoreForLog(
-                log = TaskLogEntity(
-                    taskId = flow.task.id,
-                    taskTitleSnapshot = flow.task.title,
-                    taskTypeSnapshot = flow.task.type,
-                    dateKey = currentDateKeyFlow.value,
-                    status = LogStatus.COMPLETED,
-                    preTensionScore = preTensionScore,
-                    postDifficultyScore = postDifficultyScore,
-                    loggedAt = 0L
-                ),
-                tasksById = mapOf(flow.task.id to flow.task)
-            )
-            val islandText = when {
-                postDifficultyScore < preTensionScore -> {
-                    val diff = preTensionScore - postDifficultyScore
-                    "Önce $preTensionScore → Sonra $postDifficultyScore (-$diff) • +${earned}p"
-                }
-                preTensionScore >= 7 -> "Zorladı ama bitti • +${earned}p"
-                else -> "Tamamlandı • +${earned}p"
+            val graduatedNow = checkFirstTimeGraduation(flow.task)
+            if (graduatedNow) {
+                showIslandBanner(IslandBanner.HabitGraduated, 4_500L)
+            } else {
+                val feedback = EvaluationFeedbackGenerator.buildFeedback(
+                    preResistance = lockedPre,
+                    postDifficulty = boundedPost
+                )
+                showIslandBanner(IslandBanner.Completed(feedback), 4_500L)
             }
-            showIslandBanner(IslandBanner.Completed(islandText), 3_500L)
+
+            if (flow.pendingEvaluationItem != null) {
+                openNextPendingEvaluationIfNeeded(resetSessionTotal = false)
+            }
         }
     }
 
@@ -354,13 +356,28 @@ class HomeViewModel(
     }
 
     fun openEditTaskEditor(task: TaskEntity) {
-        dialogStateFlow.update {
-            it.copy(
-                editorFlow = ActiveEditorFlow(
-                    editingTask = task,
-                    defaultType = task.type
+        viewModelScope.launch {
+            val prefs = preferencesRepository.getPreferencesOnce()
+            val graduationStatus = if (task.type == TaskType.DAILY_ROUTINE) {
+                val logs = repository.getCompletedLogsForTaskOnce(task.id)
+                HabitGraduationEvaluator.evaluate(logs, task.resistanceScore)
+            } else {
+                null
+            }
+            val mode = prefs.routineTrackingModes[task.id] ?: HabitTrackingMode.AUTO
+            val reminder = prefs.routineReminders[task.id] ?: RoutineReminderConfig()
+
+            dialogStateFlow.update {
+                it.copy(
+                    editorFlow = ActiveEditorFlow(
+                        editingTask = task,
+                        defaultType = task.type,
+                        graduationStatus = graduationStatus,
+                        trackingMode = mode,
+                        reminderConfig = reminder
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -369,16 +386,19 @@ class HomeViewModel(
     }
 
     fun saveTask(
+        context: Context,
         editingTaskId: Long?,
         title: String,
         type: TaskType,
         resistanceScore: Int,
         smallestFirstStep: String?,
         isOffDayTask: Boolean,
-        isWeeklyFocus: Boolean
+        isWeeklyFocus: Boolean,
+        trackingMode: HabitTrackingMode,
+        reminderConfig: RoutineReminderConfig
     ) {
         viewModelScope.launch {
-            repository.saveTask(
+            val savedId = repository.saveTask(
                 editingTaskId = editingTaskId,
                 title = title,
                 type = type,
@@ -387,6 +407,22 @@ class HomeViewModel(
                 isOffDayTask = isOffDayTask,
                 isWeeklyFocus = isWeeklyFocus
             )
+            if (type == TaskType.DAILY_ROUTINE) {
+                preferencesRepository.setRoutineTrackingMode(savedId, trackingMode)
+                preferencesRepository.setRoutineReminder(savedId, reminderConfig)
+                if (reminderConfig.enabled) {
+                    RoutineReminderScheduler.schedulePrimary(
+                        context = context,
+                        taskId = savedId,
+                        config = reminderConfig
+                    )
+                } else {
+                    RoutineReminderScheduler.cancelAllForTask(context, savedId)
+                }
+            } else {
+                preferencesRepository.setRoutineReminder(savedId, null)
+                RoutineReminderScheduler.cancelAllForTask(context, savedId)
+            }
             dialogStateFlow.update { it.copy(editorFlow = null) }
         }
     }
@@ -401,6 +437,114 @@ class HomeViewModel(
 
     fun consumeSnackbar() {
         dialogStateFlow.update { it.copy(snackbarMessage = null) }
+    }
+
+    private fun requestCompleteOrAutoGraduate(
+        task: TaskEntity,
+        lockedPreResistance: Int,
+        usedTimerMinutes: Int?
+    ) {
+        val boundedPre = lockedPreResistance.coerceIn(1, 10)
+        viewModelScope.launch {
+            if (task.type == TaskType.DAILY_ROUTINE) {
+                val prefs = preferencesRepository.getPreferencesOnce()
+                val mode = prefs.routineTrackingModes[task.id] ?: HabitTrackingMode.AUTO
+                val pastLogs = repository.getCompletedLogsForTaskOnce(task.id)
+                val status = HabitGraduationEvaluator.evaluate(pastLogs, task.resistanceScore)
+                if (!status.shouldAskDifficulty(mode)) {
+                    val settledPost = status.settledDifficultyScore
+                    repository.completeTask(
+                        task = task,
+                        preTensionScore = boundedPre,
+                        postDifficultyScore = settledPost,
+                        usedTimerMinutes = usedTimerMinutes,
+                        dateKey = currentDateKeyFlow.value
+                    )
+                    val earned = ScoreCalculator.scoreForLog(
+                        log = TaskLogEntity(
+                            taskId = task.id,
+                            taskTitleSnapshot = task.title,
+                            taskTypeSnapshot = task.type,
+                            dateKey = currentDateKeyFlow.value,
+                            status = LogStatus.COMPLETED,
+                            preTensionScore = boundedPre,
+                            postDifficultyScore = settledPost,
+                            loggedAt = 0L
+                        ),
+                        tasksById = mapOf(task.id to task)
+                    )
+                    showIslandBanner(IslandBanner.Completed("Tamamlandı • +${earned}p"), 3_000L)
+                    return@launch
+                }
+            }
+
+            dialogStateFlow.update {
+                it.copy(
+                    completeFlow = ActiveCompleteFlow(
+                        task = task,
+                        lockedPreResistance = boundedPre,
+                        usedTimerMinutes = usedTimerMinutes
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun checkFirstTimeGraduation(task: TaskEntity): Boolean {
+        if (task.type != TaskType.DAILY_ROUTINE) return false
+        val prefs = preferencesRepository.getPreferencesOnce()
+        val mode = prefs.routineTrackingModes[task.id] ?: HabitTrackingMode.AUTO
+        if (mode != HabitTrackingMode.AUTO || task.id in prefs.graduatedNotifiedTaskIds) {
+            return false
+        }
+        val logs = repository.getCompletedLogsForTaskOnce(task.id)
+        val status = HabitGraduationEvaluator.evaluate(logs, task.resistanceScore)
+        if (status.isAutoGraduated) {
+            preferencesRepository.markRoutineGraduationNotified(task.id)
+            return true
+        }
+        return false
+    }
+
+    private suspend fun openNextPendingEvaluationIfNeeded(resetSessionTotal: Boolean) {
+        if (suppressQueueUntilResume) return
+        if (dialogStateFlow.value.completeFlow != null) return
+
+        while (true) {
+            val queue = preferencesRepository.getPreferencesOnce().pendingEvaluations
+            if (queue.isEmpty()) {
+                pendingQueueSessionTotal = 0
+                return
+            }
+
+            val head = queue.first()
+            val task = repository.getTaskByIdOnce(head.taskId)
+            if (task == null || task.isArchived) {
+                preferencesRepository.removePendingEvaluationItem(head)
+                continue
+            }
+
+            val remaining = queue.size
+            if (resetSessionTotal || pendingQueueSessionTotal < remaining) {
+                pendingQueueSessionTotal = remaining
+            }
+            val position = (pendingQueueSessionTotal - remaining + 1)
+                .coerceIn(1, pendingQueueSessionTotal)
+
+            dialogStateFlow.update {
+                it.copy(
+                    completeFlow = ActiveCompleteFlow(
+                        task = task,
+                        lockedPreResistance = head.preResistanceSnapshot.coerceIn(1, 10),
+                        usedTimerMinutes = null,
+                        pendingEvaluationItem = head,
+                        queuePosition = position,
+                        queueTotal = pendingQueueSessionTotal
+                    )
+                )
+            }
+            return
+        }
     }
 
     private fun findTaskById(taskId: Long): TaskEntity? {

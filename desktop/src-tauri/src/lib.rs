@@ -1,6 +1,7 @@
 pub mod domain;
 pub mod models;
 pub mod supabase;
+pub mod supabase_config;
 pub mod sync;
 pub mod updater;
 pub mod win_widget;
@@ -156,10 +157,12 @@ async fn ensure_fresh_supabase_config(
     app: &AppHandle,
     runtime: &AppRuntime,
 ) -> Option<SupabaseConfig> {
-    let current = {
+    let mut current = {
         let s = runtime.state.lock().unwrap();
         s.supabase_config.clone()
     };
+    current.project_url = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    current.publishable_key = supabase_config::PUBLISHABLE_KEY.to_string();
     if !current.is_authenticated() {
         return None;
     }
@@ -1179,19 +1182,18 @@ fn open_popover_from_widget(app: AppHandle) {
 async fn connect_supabase_and_sync(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
-    project_url: String,
-    publishable_key: String,
     email: String,
     password: String,
 ) -> Result<String, String> {
-    let normalized = normalize_supabase_root_url(&project_url);
-    if normalized.is_empty() || publishable_key.trim().is_empty() || email.trim().is_empty() || password.is_empty() {
-        return Err("URL, Publishable Key, e-posta ve şifre gereklidir.".to_string());
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    if email.trim().is_empty() || password.is_empty() {
+        return Err("E-posta ve şifre gereklidir.".to_string());
     }
 
     let session = runtime
         .supabase_client
-        .sign_in_with_password(&normalized, &publishable_key, &email, &password)
+        .sign_in_with_password(&normalized, publishable_key, &email, &password)
         .await?;
 
     {
@@ -1199,7 +1201,7 @@ async fn connect_supabase_and_sync(
         let device_id = ensure_device_id(&mut s);
         s.supabase_config = SupabaseConfig {
             project_url: normalized,
-            publishable_key: publishable_key.trim().to_string(),
+            publishable_key: publishable_key.to_string(),
             email: session.email,
             access_token: session.access_token,
             refresh_token: session.refresh_token,
@@ -1213,6 +1215,23 @@ async fn connect_supabase_and_sync(
     runtime.persist_and_broadcast(&app, false);
     runtime.realtime_wake.notify_one();
     perform_supabase_sync(&app, &runtime, false).await
+}
+
+#[tauri::command]
+fn sign_out_supabase(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+) -> DesktopLocalState {
+    {
+        let mut s = runtime.state.lock().unwrap();
+        let device_id = ensure_device_id(&mut s);
+        s.supabase_config = SupabaseConfig {
+            device_id,
+            ..Default::default()
+        };
+        s.realtime_connected = false;
+    }
+    runtime.persist_and_broadcast(&app, false)
 }
 
 #[tauri::command]
@@ -1852,6 +1871,7 @@ pub fn run() {
             set_widget_options,
             open_popover_from_widget,
             connect_supabase_and_sync,
+            sign_out_supabase,
             sync_primary_now,
             check_updates_now,
             open_external_url,

@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::cmp::Ordering;
 
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/redsurgeonn/Doable/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "0.9";
+pub const CURRENT_APP_VERSION: &str = "0.9.1";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;
 
 pub fn parse_version_parts(raw: &str) -> Vec<u32> {

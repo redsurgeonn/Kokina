@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { enable as enableAutostart, disable as disableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
+import {
+  enable as enableAutostart,
+  disable as disableAutostart,
+  isEnabled as isAutostartEnabled,
+} from "@tauri-apps/plugin-autostart";
 import { KokinaMascot } from "./KokinaMascot";
 import {
   type ActionFeedbackResponse,
@@ -23,7 +27,7 @@ import {
   todayDateKey,
 } from "../types";
 
-type ActiveScreen = "HOME" | "FOCUS" | "PERFORMANCE" | "SETTINGS";
+type ActiveScreen = "HOME" | "PERFORMANCE" | "SETTINGS";
 type PerfPeriod = "WEEKLY" | "MONTHLY" | "YEARLY";
 
 interface BlindEvalState {
@@ -67,10 +71,25 @@ const ResistanceRing: React.FC<{ score: number; size?: number }> = ({ score, siz
   );
 };
 
+function lerpHex(hexA: string, hexB: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const pa = parseInt(hexA.slice(1), 16);
+  const pb = parseInt(hexB.slice(1), 16);
+  const r = Math.round(((pa >> 16) & 255) + (((pb >> 16) & 255) - ((pa >> 16) & 255)) * clamped);
+  const g = Math.round(((pa >> 8) & 255) + (((pb >> 8) & 255) - ((pa >> 8) & 255)) * clamped);
+  const b = Math.round((pa & 255) + ((pb & 255) - (pa & 255)) * clamped);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
 export const PopoverApp: React.FC = () => {
   const [state, setState] = useState<DesktopLocalState | null>(null);
   const [screen, setScreen] = useState<ActiveScreen>("HOME");
-  const [tab, setTab] = useState<TaskType>("ONE_TIME");
+  const [activeTabIdx, setActiveTabIdx] = useState<number>(0); // 0: Görevler, 1: Rutinler, 2: Odak
+  const [dragOffset, setDragOffset] = useState<number>(0); // -1..+1 while dragging
+  const dragStartRef = useRef<{ x: number; y: number; locked: "h" | "v" | null } | null>(null);
+  const wheelAccumRef = useRef(0);
+  const wheelTimeoutRef = useRef<number | null>(null);
+
   const [spinTrigger, setSpinTrigger] = useState(0);
   const [cheer, setCheer] = useState(false);
 
@@ -85,7 +104,7 @@ export const PopoverApp: React.FC = () => {
   const [skipTaskTarget, setSkipTaskTarget] = useState<TaskDto | null>(null);
   const [editorTask, setEditorTask] = useState<TaskDto | "NEW" | null>(null);
 
-  // Focus mode state
+  // Focus tab state
   const [focusTaskLink, setFocusTaskLink] = useState<TaskDto | null>(null);
   const [focusMinInput, setFocusMinInput] = useState("25");
   const [breakMinInput, setBreakMinInput] = useState("5");
@@ -95,12 +114,9 @@ export const PopoverApp: React.FC = () => {
 
   // Performance & Settings local form states
   const [perfPeriod, setPerfPeriod] = useState<PerfPeriod>("WEEKLY");
-  const [sbUrlInput, setSbUrlInput] = useState("");
-  const [sbKeyInput, setSbKeyInput] = useState("");
   const [sbEmailInput, setSbEmailInput] = useState("");
   const [sbPassInput, setSbPassInput] = useState("");
-  const [tokenInput, setTokenInput] = useState("");
-  const [gistIdInput, setGistIdInput] = useState("");
+  const [showPass, setShowPass] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [autostartOn, setAutostartOn] = useState(false);
 
@@ -114,11 +130,7 @@ export const PopoverApp: React.FC = () => {
     invoke<DesktopLocalState>("get_state")
       .then((s) => {
         setState(s);
-        setSbUrlInput(s.supabaseConfig?.projectUrl ?? "");
-        setSbKeyInput(s.supabaseConfig?.publishableKey ?? "");
         setSbEmailInput(s.supabaseConfig?.email ?? "");
-        setTokenInput(s.syncConfig.token);
-        setGistIdInput(s.syncConfig.gistId);
         setFocusMinInput(String(s.payload.preferences.focusPreferences.defaultFocusMinutes || 25));
         setBreakMinInput(String(s.payload.preferences.focusPreferences.defaultBreakMinutes || 5));
         setCyclesInput(String(s.payload.preferences.focusPreferences.defaultCycles || 1));
@@ -129,14 +141,14 @@ export const PopoverApp: React.FC = () => {
 
     const unlistenState = listen<DesktopLocalState>("kokina-state-updated", (e) => {
       setState(e.payload);
-      setGistIdInput((prev) => (prev ? prev : e.payload.syncConfig.gistId));
     });
     const unlistenHide = listen("kokina-popover-hiding", () => {
       setSpinTrigger((n) => n + 1);
       setSuppressQueue(false);
     });
     const unlistenFocusDone = listen<ActiveFocusSession>("kokina-focus-completed", async () => {
-      setScreen("FOCUS");
+      setScreen("HOME");
+      setActiveTabIdx(2);
       setCheer(true);
       setTimeout(() => setCheer(false), 1600);
       const latest = await invoke<DesktopLocalState>("get_state").catch(() => null);
@@ -164,7 +176,6 @@ export const PopoverApp: React.FC = () => {
     };
   }, []);
 
-  // Yalnızca aktif odak oturumu varken UI saatini güncelle
   useEffect(() => {
     const active = state?.activeFocusSession;
     if (!active || active.isPaused || active.completedTriggered) return;
@@ -172,7 +183,7 @@ export const PopoverApp: React.FC = () => {
     return () => window.clearInterval(id);
   }, [state?.activeFocusSession]);
 
-  // Widget FIFO değerlendirme kuyruğunu otomatik aç
+  // Widget FIFO değerlendirme kuyruğu
   useEffect(() => {
     if (!state || blindEval || suppressQueue) return;
     const queue = state.payload.pendingEvaluations;
@@ -199,6 +210,7 @@ export const PopoverApp: React.FC = () => {
 
   const prefs = state?.payload.preferences;
   const theme = prefs?.themeMode ?? "DARK";
+  const isDark = theme === "DARK";
   const isOffDay = prefs?.isOffDayMode ?? false;
   const today = todayDateKey();
 
@@ -234,16 +246,18 @@ export const PopoverApp: React.FC = () => {
     [activeTasks, isOffDay]
   );
 
-  const tabTasks = useMemo(
-    () =>
-      activeTasks.filter(
-        (t) => t.type === tab && t.id !== weeklyFocusTask?.id && (!isOffDay || t.isOffDayTask)
-      ),
-    [activeTasks, tab, weeklyFocusTask, isOffDay]
-  );
+  const splitTasks = (type: TaskType) => {
+    const all = activeTasks.filter(
+      (t) => t.type === type && t.id !== weeklyFocusTask?.id && (!isOffDay || t.isOffDayTask)
+    );
+    return {
+      pending: all.filter((t) => !latestTodayLogByTask.has(t.id)),
+      handled: all.filter((t) => latestTodayLogByTask.has(t.id)),
+    };
+  };
 
-  const pendingTabTasks = tabTasks.filter((t) => !latestTodayLogByTask.has(t.id));
-  const handledTabTasks = tabTasks.filter((t) => latestTodayLogByTask.has(t.id));
+  const oneTimeSplit = useMemo(() => splitTasks("ONE_TIME"), [activeTasks, weeklyFocusTask, isOffDay, latestTodayLogByTask]);
+  const routineSplit = useMemo(() => splitTasks("DAILY_ROUTINE"), [activeTasks, weeklyFocusTask, isOffDay, latestTodayLogByTask]);
 
   const stopAlarmAudio = () => {
     if (audioRef.current) {
@@ -317,11 +331,84 @@ export const PopoverApp: React.FC = () => {
 
   const updateTag = state?.updateCache?.latestReleaseTag ?? "";
   const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
-  const hasUpdate = isNewerVersion(updateTag, "0.9") && Boolean(updateUrl);
+  const hasUpdate = isNewerVersion(updateTag, "0.9.1") && Boolean(updateUrl);
+
+  // 3-tab sürekli konum (0..2) ve renk enterpolasyonu
+  const pagePos = Math.max(0, Math.min(2, activeTabIdx + dragOffset));
+  const cTasksFill = isDark ? "#2EA8F2" : "#1D8FE1";
+  const cTasksEdge = isDark ? "#1A78B5" : "#1269A8";
+  const cTasksOn = isDark ? "#041C2C" : "#FFFFFF";
+  const cRoutFill = isDark ? "#2EB872" : "#1FA363";
+  const cRoutEdge = isDark ? "#1D824E" : "#147546";
+  const cRoutOn = isDark ? "#042112" : "#FFFFFF";
+  const cAmberFill = isDark ? "#F5A623" : "#D98A0F";
+  const cAmberEdge = isDark ? "#B8760B" : "#A36304";
+  const cAmberOn = isDark ? "#241600" : "#FFFFFF";
+
+  const pillFill = pagePos <= 1 ? lerpHex(cTasksFill, cRoutFill, pagePos) : lerpHex(cRoutFill, cAmberFill, pagePos - 1);
+  const pillEdge = pagePos <= 1 ? lerpHex(cTasksEdge, cRoutEdge, pagePos) : lerpHex(cRoutEdge, cAmberEdge, pagePos - 1);
+  const pillOn = pagePos <= 1 ? lerpHex(cTasksOn, cRoutOn, pagePos) : lerpHex(cRoutOn, cAmberOn, pagePos - 1);
+
+  const fabScale = Math.max(0, Math.min(1, 1 - Math.max(0, pagePos - 1)));
+
+  // Fare / dokunmatik / touchpad yatay kaydırma yönetimi
+  const onPagerPointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button, input, textarea, label")) return;
+    dragStartRef.current = { x: e.clientX, y: e.clientY, locked: null };
+  };
+
+  const onPagerPointerMove = (e: React.PointerEvent) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        start.locked = "h";
+      } else if (Math.abs(dy) > 10) {
+        start.locked = "v";
+      }
+    }
+    if (start.locked === "h") {
+      setDragOffset(Math.max(-1, Math.min(1, -dx / 280)));
+    }
+  };
+
+  const finishPagerDrag = () => {
+    if (!dragStartRef.current) return;
+    if (dragStartRef.current.locked === "h") {
+      if (dragOffset > 0.22 && activeTabIdx < 2) setActiveTabIdx((i) => i + 1);
+      else if (dragOffset < -0.22 && activeTabIdx > 0) setActiveTabIdx((i) => i - 1);
+    }
+    dragStartRef.current = null;
+    setDragOffset(0);
+  };
+
+  const onPagerWheel = (e: React.WheelEvent) => {
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 6) {
+      wheelAccumRef.current += e.deltaX;
+      setDragOffset(Math.max(-0.9, Math.min(0.9, wheelAccumRef.current / 220)));
+      if (wheelTimeoutRef.current) window.clearTimeout(wheelTimeoutRef.current);
+      wheelTimeoutRef.current = window.setTimeout(() => {
+        if (wheelAccumRef.current > 70 && activeTabIdx < 2) setActiveTabIdx((i) => i + 1);
+        else if (wheelAccumRef.current < -70 && activeTabIdx > 0) setActiveTabIdx((i) => i - 1);
+        wheelAccumRef.current = 0;
+        setDragOffset(0);
+      }, 90);
+    }
+  };
+
+  const startTaskToOdak = (task: TaskDto) => {
+    setFocusTaskLink(task);
+    setScreen("HOME");
+    setActiveTabIdx(2);
+  };
+
+  const isSupabaseAuthed = Boolean(state?.supabaseConfig?.userId && (state?.supabaseConfig?.accessToken || state?.supabaseConfig?.refreshToken));
 
   return (
     <div data-theme={theme} className="popover-shell">
-      {/* TOP BAR */}
+      {/* TEMİZ ÜST BAR (kronometre ikonu kaldırıldı) */}
       <div
         style={{
           display: "flex",
@@ -334,9 +421,11 @@ export const PopoverApp: React.FC = () => {
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <KokinaMascot
-            mood={cheer ? "PROUD" : isOffDay ? "SLEEPY" : activeFocus ? "FOCUSED" : "CALM"}
+            mood={cheer ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
             size={30}
             spinTrigger={spinTrigger}
+            swipeProgress={dragOffset}
+            activeTabIndex={screen === "HOME" ? activeTabIdx : 0}
             onClick={() => {
               setCheer(true);
               setSpinTrigger((n) => n + 1);
@@ -393,13 +482,6 @@ export const PopoverApp: React.FC = () => {
             📌
           </button>
           <button
-            className={`icon-btn ${screen === "FOCUS" ? "active" : ""}`}
-            title="Odak Modu"
-            onClick={() => setScreen(screen === "FOCUS" ? "HOME" : "FOCUS")}
-          >
-            ⏱
-          </button>
-          <button
             className={`icon-btn ${screen === "PERFORMANCE" ? "active" : ""}`}
             title="Performans"
             onClick={() => setScreen(screen === "PERFORMANCE" ? "HOME" : "PERFORMANCE")}
@@ -417,7 +499,7 @@ export const PopoverApp: React.FC = () => {
       </div>
 
       {/* KOKINA ISLAND */}
-      {(island || (activeFocus && screen !== "FOCUS")) && (
+      {(island || (activeFocus && !(screen === "HOME" && activeTabIdx === 2))) && (
         <div style={{ padding: "8px 12px 0" }}>
           <div
             className="tactile-card"
@@ -434,7 +516,10 @@ export const PopoverApp: React.FC = () => {
             <div
               style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, cursor: activeFocus ? "pointer" : "default" }}
               onClick={() => {
-                if (!island && activeFocus) setScreen("FOCUS");
+                if (!island && activeFocus) {
+                  setScreen("HOME");
+                  setActiveTabIdx(2);
+                }
               }}
             >
               <KokinaMascot mood={island ? island.mood : "FOCUSED"} size={24} />
@@ -460,432 +545,395 @@ export const PopoverApp: React.FC = () => {
         </div>
       )}
 
-      {/* MAIN CONTENT */}
+      {/* ANA 3 SEKMELİ YATAY KAYDIRMALI EKRAN */}
       {screen === "HOME" && (
-        <div className="scroll-body">
-          {hasUpdate && (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          {/* Akıcı Renk Enterpolasyonlu 3'lü Dokunsal Sekme Çubuğu */}
+          <div style={{ padding: "8px 12px 4px" }}>
             <div
-              className="tactile-card"
-              onClick={() => invoke("open_external_url", { url: updateUrl }).catch(() => {})}
               style={{
-                borderColor: "var(--amber-edge)",
-                boxShadow: "0 3.5px 0 var(--amber-edge)",
+                position: "relative",
+                height: 40,
+                borderRadius: 13,
+                background: "var(--surface-var)",
+                border: "1.5px solid var(--card-border)",
+                padding: 3,
                 display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "8px 10px",
-                cursor: "pointer",
               }}
             >
-              <KokinaMascot mood="ROTTEN" size={28} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 12, fontWeight: 800 }}>Güncelleme var, Kokina'nı güncelle</div>
-                <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
-                  Yeni sürüm: {updateTag} • GitHub'da aç
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Segmented Control */}
-          <div style={{ display: "flex", gap: 8 }}>
-            <button
-              className={`tactile-btn ${tab === "ONE_TIME" ? "tasks" : ""}`}
-              style={{ flex: 1 }}
-              onClick={() => setTab("ONE_TIME")}
-            >
-              Görevler
-            </button>
-            <button
-              className={`tactile-btn ${tab === "DAILY_ROUTINE" ? "routines" : ""}`}
-              style={{ flex: 1 }}
-              onClick={() => setTab("DAILY_ROUTINE")}
-            >
-              Rutinler
-            </button>
-          </div>
-
-          {isOffDay && (
-            <div
-              className="tactile-card"
-              style={{
-                background: "var(--offday-fill)",
-                borderColor: "var(--offday-edge)",
-                boxShadow: "0 3.5px 0 var(--offday-edge)",
-                color: "var(--on-offday)",
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              <SleepZzzIcon size={16} color="#FFFFFF" />
-              <span>Düşük enerji modu açık • Yalnızca hafif Off-Day adımları gösteriliyor.</span>
-            </div>
-          )}
-
-          {weeklyFocusTask && (
-            <div
-              className="tactile-card"
-              style={{
-                borderColor: "var(--amber-edge)",
-                boxShadow: "0 3.5px 0 var(--amber-edge)",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                <span style={{ fontSize: 11, fontWeight: 800, color: "var(--amber-fill)" }}>HAFTANIN ODAĞI</span>
-                <ResistanceRing score={weeklyFocusTask.resistanceScore} size={30} />
-              </div>
+              {/* Kayan 3D dokunsal kapsül */}
               <div
-                style={{ fontWeight: 800, fontSize: 14, marginBottom: 4, cursor: "pointer" }}
-                onClick={() => setEditorTask(weeklyFocusTask)}
-              >
-                {weeklyFocusTask.title}
-              </div>
-              {weeklyFocusTask.smallestFirstStep && (
-                <div style={{ fontSize: 12, color: "var(--on-muted)", marginBottom: 8 }}>
-                  {weeklyFocusTask.smallestFirstStep}
-                </div>
-              )}
-              {!latestTodayLogByTask.has(weeklyFocusTask.id) && (
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    className="tactile-btn amber"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      setFocusTaskLink(weeklyFocusTask);
-                      setScreen("FOCUS");
-                    }}
-                  >
-                    Başla
-                  </button>
-                  <button
-                    className="tactile-btn"
-                    style={{ flex: 1 }}
-                    onClick={() => handleDirectTick(weeklyFocusTask)}
-                  >
-                    Tik
-                  </button>
-                  <button className="tactile-btn" onClick={() => setSkipTaskTarget(weeklyFocusTask)}>
-                    Pas
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {pendingTabTasks.length === 0 && !weeklyFocusTask ? (
-            <div className="tactile-card" style={{ textAlign: "center", padding: "20px 14px" }}>
-              <KokinaMascot
-                mood={handledTabTasks.length > 0 ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
-                size={58}
-                spinTrigger={spinTrigger}
+                style={{
+                  position: "absolute",
+                  top: 3,
+                  bottom: 6,
+                  left: `calc(3px + ${(pagePos / 3) * 100}% - ${(pagePos / 3) * 6}px)`,
+                  width: "calc(33.333% - 2px)",
+                  borderRadius: 9,
+                  background: pillFill,
+                  border: `1.5px solid ${pillEdge}`,
+                  boxShadow: `0 3px 0 ${pillEdge}`,
+                  transition: dragOffset === 0 ? "left 260ms cubic-bezier(0.22, 1, 0.36, 1), background 220ms ease" : "none",
+                  pointerEvents: "none",
+                }}
               />
-              <div style={{ fontSize: 12.5, color: "var(--on-muted)", marginTop: 8 }}>
-                {handledTabTasks.length > 0
-                  ? "Bugünkü liste tamam, zihnin rahat."
-                  : isOffDay
-                  ? "Off-Day için işaretli adım yok."
-                  : "Bugün için sakin bir alan; + ile yeni adım ekle."}
-              </div>
-            </div>
-          ) : (
-            pendingTabTasks.map((task) => (
-              <div key={task.id} className="tactile-card">
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
-                  <div style={{ flex: 1, cursor: "pointer" }} onClick={() => setEditorTask(task)}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span style={{ fontWeight: 700, fontSize: 13.5 }}>{task.title}</span>
-                      {task.isOffDayTask && (
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            padding: "2px 4px",
-                            borderRadius: 5,
-                            background: "var(--offday-fill)",
-                            border: "1px solid var(--offday-edge)",
-                          }}
-                        >
-                          <SleepZzzIcon size={11} color="#FFFFFF" />
-                        </span>
-                      )}
-                    </div>
-                    {task.smallestFirstStep && (
-                      <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginTop: 3 }}>
-                        {task.smallestFirstStep}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
-                    <ResistanceRing score={task.resistanceScore} size={32} />
-                    <button
-                      onClick={() => setSkipTaskTarget(task)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "var(--on-muted)",
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Pas
-                    </button>
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    className={`tactile-btn ${task.type === "ONE_TIME" ? "tasks" : "routines"}`}
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      setFocusTaskLink(task);
-                      setScreen("FOCUS");
-                    }}
-                  >
-                    Başla
-                  </button>
-                  <button
-                    className="tactile-btn"
-                    style={{ flex: 1 }}
-                    onClick={() => handleDirectTick(task)}
-                  >
-                    Tik
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-
-          {handledTabTasks.length > 0 && (
-            <>
-              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--on-muted)", marginTop: 4 }}>
-                Bugün Kaydedilenler
-              </div>
-              {handledTabTasks.map((task) => {
-                const log = latestTodayLogByTask.get(task.id);
+              {["Görevler", "Rutinler", "Odak"].map((label, idx) => {
+                const isNear = Math.abs(pagePos - idx) < 0.5;
                 return (
-                  <div
-                    key={`h-${task.id}`}
+                  <button
+                    key={label}
+                    onClick={() => setActiveTabIdx(idx)}
                     style={{
-                      padding: "8px 10px",
-                      borderRadius: 10,
-                      background: "var(--surface-var)",
-                      opacity: 0.72,
+                      flex: 1,
+                      position: "relative",
+                      zIndex: 2,
+                      background: "transparent",
+                      border: "none",
+                      fontSize: 12,
+                      fontWeight: isNear ? 800 : 600,
+                      color: isNear ? pillOn : "var(--on-muted)",
+                      cursor: "pointer",
+                      paddingBottom: 2,
                     }}
                   >
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{task.title}</div>
-                    <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
-                      {log?.status === "COMPLETED"
-                        ? `Tamamlandı • Önce ${log.preTensionScore ?? task.resistanceScore} → Sonra ${log.postDifficultyScore ?? "-"}`
-                        : `Bugün pas • ${log?.skipReason ? SKIP_REASON_LABELS[log.skipReason] : ""}`}
-                    </div>
-                  </div>
+                    {label}
+                  </button>
                 );
               })}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* FOCUS MODE SCREEN */}
-      {screen === "FOCUS" && (
-        <div className="scroll-body">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontWeight: 800, fontSize: 15 }}>Odak Modu</span>
-            <button className="tactile-btn" onClick={() => setScreen("HOME")}>
-              Geri
-            </button>
+            </div>
           </div>
 
-          {activeFocus ? (
+          {/* 3 Sayfalı Yatay Kaydırma Alanı */}
+          <div
+            onPointerDown={onPagerPointerDown}
+            onPointerMove={onPagerPointerMove}
+            onPointerUp={finishPagerDrag}
+            onPointerCancel={finishPagerDrag}
+            onWheel={onPagerWheel}
+            style={{ flex: 1, overflow: "hidden", position: "relative" }}
+          >
             <div
-              className="tactile-card"
               style={{
-                textAlign: "center",
-                borderColor: "var(--amber-edge)",
-                boxShadow: "0 3.5px 0 var(--amber-edge)",
                 display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 10,
+                width: "300%",
+                height: "100%",
+                transform: `translateX(-${(pagePos / 3) * 100}%)`,
+                transition: dragOffset === 0 ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
               }}
             >
-              <div style={{ fontSize: 12, fontWeight: 800, color: "var(--amber-fill)" }}>
-                {activeFocus.phase === "BREAK"
-                  ? `Mola (${activeFocus.breakMinutes} dk)`
-                  : `Odak (${activeFocus.focusMinutes} dk) • Döngü ${activeFocus.currentCycle}/${activeFocus.totalCycles}`}
-              </div>
-              {activeFocus.taskTitle && (
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>{activeFocus.taskTitle}</div>
-              )}
-              <KokinaMascot mood={focusRemainingSec === 0 ? "PROUD" : "FOCUSED"} size={66} />
-              <div style={{ fontSize: 34, fontWeight: 900, color: "var(--amber-fill)" }}>
-                {focusRemainingSec === 0 ? "Süre Doldu" : fmtSec(focusRemainingSec)}
-              </div>
-
-              {audioRef.current && (
-                <button className="tactile-btn" style={{ width: "100%" }} onClick={stopAlarmAudio}>
-                  Sesi Sustur
-                </button>
-              )}
-
-              <div style={{ display: "flex", gap: 8, width: "100%" }}>
-                {focusRemainingSec > 0 && (
-                  <button
-                    className="tactile-btn"
-                    style={{ flex: 1 }}
-                    onClick={() => invoke<DesktopLocalState>("toggle_focus_pause").then(setState)}
-                  >
-                    {activeFocus.isPaused ? "Devam Et" : "Duraklat"}
-                  </button>
-                )}
-                {focusRemainingSec === 0 &&
-                  ((activeFocus.phase === "FOCUS" && activeFocus.breakMinutes > 0) ||
-                    (activeFocus.phase === "BREAK" && activeFocus.currentCycle < activeFocus.totalCycles)) && (
-                    <button
-                      className="tactile-btn routines"
-                      style={{ flex: 1 }}
-                      onClick={() => {
-                        stopAlarmAudio();
-                        invoke<DesktopLocalState>("advance_focus_phase").then(setState);
-                      }}
-                    >
-                      {activeFocus.phase === "FOCUS" ? "Molaya Geç" : "Sonraki Döngü"}
-                    </button>
-                  )}
-                <button
-                  className="tactile-btn"
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    stopAlarmAudio();
-                    invoke<DesktopLocalState>("stop_focus_session").then(setState);
-                  }}
-                >
-                  Durdur
-                </button>
-              </div>
-
-              {activeFocus.taskId && (
-                <button
-                  className="tactile-btn amber"
-                  style={{ width: "100%" }}
-                  onClick={async () => {
-                    stopAlarmAudio();
-                    const linked = tasksById.get(activeFocus.taskId!);
-                    const s = await invoke<DesktopLocalState>("stop_focus_session");
-                    setState(s);
-                    setScreen("HOME");
-                    if (linked) {
-                      handleDirectTick(linked, activeFocus.preTensionScore ?? linked.resistanceScore, activeFocus.focusMinutes);
-                    }
-                  }}
-                >
-                  Görevi Tamamla (Kör Değerlendirme)
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {focusTaskLink && (
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-                  <span>
-                    Bağlı görev: <b>{focusTaskLink.title}</b>
-                  </span>
-                  <button
-                    style={{ background: "none", border: "none", color: "var(--on-muted)", cursor: "pointer" }}
-                    onClick={() => setFocusTaskLink(null)}
-                  >
-                    ✕
-                  </button>
-                </div>
-              )}
-
-              <div style={{ display: "flex", gap: 6 }}>
-                {[5, 15, 25, 45].map((m) => (
-                  <button
-                    key={m}
-                    className={`tactile-btn ${Number(focusMinInput) === m ? "amber" : ""}`}
-                    style={{ flex: 1, padding: "6px 0" }}
-                    onClick={() => setFocusMinInput(String(m))}
-                  >
-                    {m} dk
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ display: "flex", gap: 6 }}>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Odak (dk)</div>
-                  <input className="field" type="number" min={1} max={240} value={focusMinInput} onChange={(e) => setFocusMinInput(e.target.value)} />
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Mola (dk)</div>
-                  <input className="field" type="number" min={0} max={60} value={breakMinInput} onChange={(e) => setBreakMinInput(e.target.value)} />
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Döngü</div>
-                  <input className="field" type="number" min={1} max={12} value={cyclesInput} onChange={(e) => setCyclesInput(e.target.value)} />
-                </div>
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div style={{ fontSize: 11.5, color: "var(--on-muted)", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  Ses: {prefs?.focusPreferences.customSoundLabel || "Yerleşik yumuşak çan"}
-                </div>
-                <button
-                  className="tactile-btn"
-                  style={{ padding: "5px 8px" }}
-                  onClick={async () => {
-                    const selected = await openDialog({
-                      multiple: false,
-                      filters: [{ name: "Ses", extensions: ["mp3", "wav", "ogg", "m4a"] }],
-                    });
-                    if (typeof selected === "string" && prefs) {
-                      const label = selected.split(/[\\/]/).pop() ?? "Özel ses";
-                      const updated = await invoke<DesktopLocalState>("update_focus_preferences", {
-                        prefs: { ...prefs.focusPreferences, customSoundUri: selected, customSoundLabel: label },
-                      });
-                      setState(updated);
-                    }
-                  }}
-                >
-                  Ses Seç
-                </button>
-              </div>
-
-              <button
-                className="tactile-btn amber"
-                style={{ width: "100%" }}
-                onClick={async () => {
-                  const fm = Math.max(1, Math.min(240, Number(focusMinInput) || 25));
-                  const bm = Math.max(0, Math.min(60, Number(breakMinInput) || 0));
-                  const cy = Math.max(1, Math.min(12, Number(cyclesInput) || 1));
-                  if (prefs) {
-                    await invoke("update_focus_preferences", {
-                      prefs: {
-                        ...prefs.focusPreferences,
-                        defaultFocusMinutes: fm,
-                        defaultBreakMinutes: bm,
-                        defaultCycles: cy,
-                      },
-                    });
-                  }
-                  const s = await invoke<DesktopLocalState>("start_focus_session", {
-                    focusMinutes: fm,
-                    breakMinutes: bm,
-                    totalCycles: cy,
-                    taskId: focusTaskLink?.id ?? null,
-                    taskTitle: focusTaskLink?.title ?? null,
-                    preTensionScore: focusTaskLink?.resistanceScore ?? null,
-                  });
-                  setState(s);
+              {/* SAYFA 0: GÖREVLER */}
+              <div
+                className="scroll-body"
+                style={{
+                  width: "33.3333%",
+                  transform: `scale(${1 - Math.min(1, Math.abs(pagePos - 0)) * 0.04})`,
+                  opacity: 1 - Math.min(1, Math.abs(pagePos - 0)) * 0.35,
+                  transition: dragOffset === 0 ? "transform 280ms ease, opacity 280ms ease" : "none",
                 }}
               >
-                Odağı Başlat ({focusMinInput} dk)
-              </button>
+                {hasUpdate && (
+                  <div
+                    className="tactile-card"
+                    onClick={() => invoke("open_external_url", { url: updateUrl }).catch(() => {})}
+                    style={{
+                      borderColor: "var(--amber-edge)",
+                      boxShadow: "0 3.5px 0 var(--amber-edge)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "8px 10px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <KokinaMascot mood="ROTTEN" size={28} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 12, fontWeight: 800 }}>Güncelleme var, Kokina'nı güncelle</div>
+                      <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                        Yeni sürüm: {updateTag} • GitHub'da aç
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <TaskListSection
+                  isOffDay={isOffDay}
+                  weeklyFocusTask={weeklyFocusTask?.type === "ONE_TIME" ? weeklyFocusTask : null}
+                  pendingTasks={oneTimeSplit.pending}
+                  handledTasks={oneTimeSplit.handled}
+                  latestTodayLogByTask={latestTodayLogByTask}
+                  spinTrigger={spinTrigger}
+                  onStart={startTaskToOdak}
+                  onTick={(t) => handleDirectTick(t)}
+                  onSkip={(t) => setSkipTaskTarget(t)}
+                  onEdit={(t) => setEditorTask(t)}
+                />
+              </div>
+
+              {/* SAYFA 1: RUTİNLER */}
+              <div
+                className="scroll-body"
+                style={{
+                  width: "33.3333%",
+                  transform: `scale(${1 - Math.min(1, Math.abs(pagePos - 1)) * 0.04})`,
+                  opacity: 1 - Math.min(1, Math.abs(pagePos - 1)) * 0.35,
+                  transition: dragOffset === 0 ? "transform 280ms ease, opacity 280ms ease" : "none",
+                }}
+              >
+                <TaskListSection
+                  isOffDay={isOffDay}
+                  weeklyFocusTask={weeklyFocusTask?.type === "DAILY_ROUTINE" ? weeklyFocusTask : null}
+                  pendingTasks={routineSplit.pending}
+                  handledTasks={routineSplit.handled}
+                  latestTodayLogByTask={latestTodayLogByTask}
+                  spinTrigger={spinTrigger}
+                  onStart={startTaskToOdak}
+                  onTick={(t) => handleDirectTick(t)}
+                  onSkip={(t) => setSkipTaskTarget(t)}
+                  onEdit={(t) => setEditorTask(t)}
+                />
+              </div>
+
+              {/* SAYFA 2: ODAK */}
+              <div
+                className="scroll-body"
+                style={{
+                  width: "33.3333%",
+                  paddingBottom: 24,
+                  transform: `scale(${1 - Math.min(1, Math.abs(pagePos - 2)) * 0.04})`,
+                  opacity: 1 - Math.min(1, Math.abs(pagePos - 2)) * 0.35,
+                  transition: dragOffset === 0 ? "transform 280ms ease, opacity 280ms ease" : "none",
+                }}
+              >
+                {/* Bağlı görev şeridi */}
+                <div
+                  className="tactile-card"
+                  style={{
+                    borderColor: focusTaskLink ? "var(--amber-edge)" : "var(--card-border)",
+                    boxShadow: `0 3.5px 0 ${focusTaskLink ? "var(--amber-edge)" : "var(--card-edge)"}`,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 800, color: "var(--amber-fill)" }}>
+                      {focusTaskLink ? "ODAK HEDEFİ" : "BAĞIMSIZ ODAK"}
+                    </div>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, marginTop: 2 }}>
+                      {focusTaskLink ? focusTaskLink.title : "Görevler veya Rutinler'den Başla ile bağlayabilirsin."}
+                    </div>
+                  </div>
+                  {focusTaskLink && !activeFocus && (
+                    <button
+                      className="tactile-btn"
+                      style={{ padding: "4px 8px", fontSize: 11 }}
+                      onClick={() => setFocusTaskLink(null)}
+                    >
+                      Kaldır
+                    </button>
+                  )}
+                </div>
+
+                {activeFocus ? (
+                  <div
+                    className="tactile-card"
+                    style={{
+                      textAlign: "center",
+                      borderColor: "var(--amber-edge)",
+                      boxShadow: "0 3.5px 0 var(--amber-edge)",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 800, color: "var(--amber-fill)" }}>
+                      {activeFocus.phase === "BREAK"
+                        ? `Mola (${activeFocus.breakMinutes} dk)`
+                        : `Odak (${activeFocus.focusMinutes} dk) • Döngü ${activeFocus.currentCycle}/${activeFocus.totalCycles}`}
+                    </div>
+                    <KokinaMascot mood={focusRemainingSec === 0 ? "PROUD" : "FOCUSED"} size={60} />
+                    <div style={{ fontSize: 32, fontWeight: 900, color: "var(--amber-fill)" }}>
+                      {focusRemainingSec === 0 ? "Süre Doldu" : fmtSec(focusRemainingSec)}
+                    </div>
+
+                    {audioRef.current && (
+                      <button className="tactile-btn" style={{ width: "100%" }} onClick={stopAlarmAudio}>
+                        Sesi Sustur
+                      </button>
+                    )}
+
+                    <div style={{ display: "flex", gap: 8, width: "100%" }}>
+                      {focusRemainingSec > 0 && (
+                        <button
+                          className="tactile-btn"
+                          style={{ flex: 1 }}
+                          onClick={() => invoke<DesktopLocalState>("toggle_focus_pause").then(setState)}
+                        >
+                          {activeFocus.isPaused ? "Devam Et" : "Duraklat"}
+                        </button>
+                      )}
+                      {focusRemainingSec === 0 &&
+                        ((activeFocus.phase === "FOCUS" && activeFocus.breakMinutes > 0) ||
+                          (activeFocus.phase === "BREAK" && activeFocus.currentCycle < activeFocus.totalCycles)) && (
+                          <button
+                            className="tactile-btn routines"
+                            style={{ flex: 1 }}
+                            onClick={() => {
+                              stopAlarmAudio();
+                              invoke<DesktopLocalState>("advance_focus_phase").then(setState);
+                            }}
+                          >
+                            {activeFocus.phase === "FOCUS" ? "Molaya Geç" : "Sonraki Döngü"}
+                          </button>
+                        )}
+                      <button
+                        className="tactile-btn"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          stopAlarmAudio();
+                          invoke<DesktopLocalState>("stop_focus_session").then(setState);
+                        }}
+                      >
+                        Durdur
+                      </button>
+                    </div>
+
+                    {activeFocus.taskId && (
+                      <button
+                        className="tactile-btn amber"
+                        style={{ width: "100%" }}
+                        onClick={async () => {
+                          stopAlarmAudio();
+                          const linked = tasksById.get(activeFocus.taskId!);
+                          const s = await invoke<DesktopLocalState>("stop_focus_session");
+                          setState(s);
+                          setFocusTaskLink(null);
+                          if (linked) {
+                            handleDirectTick(linked, activeFocus.preTensionScore ?? linked.resistanceScore, activeFocus.focusMinutes);
+                          }
+                        }}
+                      >
+                        Görevi Tamamla (Kör Değerlendirme)
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--on-muted)" }}>Hızlı Başlangıç</div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      {[2, 5].map((qm) => (
+                        <button
+                          key={qm}
+                          className="tactile-btn amber"
+                          style={{ flex: 1 }}
+                          onClick={async () => {
+                            const s = await invoke<DesktopLocalState>("start_focus_session", {
+                              focusMinutes: qm,
+                              breakMinutes: 0,
+                              totalCycles: 1,
+                              taskId: focusTaskLink?.id ?? null,
+                              taskTitle: focusTaskLink?.title ?? null,
+                              preTensionScore: focusTaskLink?.resistanceScore ?? null,
+                            });
+                            setState(s);
+                          }}
+                        >
+                          {qm} dk Başla
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--on-muted)" }}>Standart Odak</div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {[15, 25, 45].map((m) => (
+                        <button
+                          key={m}
+                          className={`tactile-btn ${Number(focusMinInput) === m ? "amber" : ""}`}
+                          style={{ flex: 1, padding: "6px 0" }}
+                          onClick={() => setFocusMinInput(String(m))}
+                        >
+                          {m} dk
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Odak (dk)</div>
+                        <input className="field" type="number" min={1} max={240} value={focusMinInput} onChange={(e) => setFocusMinInput(e.target.value)} />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Mola (dk)</div>
+                        <input className="field" type="number" min={0} max={60} value={breakMinInput} onChange={(e) => setBreakMinInput(e.target.value)} />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 11, color: "var(--on-muted)", marginBottom: 3 }}>Döngü</div>
+                        <input className="field" type="number" min={1} max={12} value={cyclesInput} onChange={(e) => setCyclesInput(e.target.value)} />
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <div style={{ fontSize: 11.5, color: "var(--on-muted)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        Ses: {prefs?.focusPreferences.customSoundLabel || "Yerleşik yumuşak çan"}
+                      </div>
+                      <button
+                        className="tactile-btn"
+                        style={{ padding: "5px 8px" }}
+                        onClick={async () => {
+                          const selected = await openDialog({
+                            multiple: false,
+                            filters: [{ name: "Ses", extensions: ["mp3", "wav", "ogg", "m4a"] }],
+                          });
+                          if (typeof selected === "string" && prefs) {
+                            const label = selected.split(/[\\/]/).pop() ?? "Özel ses";
+                            const updated = await invoke<DesktopLocalState>("update_focus_preferences", {
+                              prefs: { ...prefs.focusPreferences, customSoundUri: selected, customSoundLabel: label },
+                            });
+                            setState(updated);
+                          }
+                        }}
+                      >
+                        Ses Seç
+                      </button>
+                    </div>
+
+                    <button
+                      className="tactile-btn amber"
+                      style={{ width: "100%" }}
+                      onClick={async () => {
+                        const fm = Math.max(1, Math.min(240, Number(focusMinInput) || 25));
+                        const bm = Math.max(0, Math.min(60, Number(breakMinInput) || 0));
+                        const cy = Math.max(1, Math.min(12, Number(cyclesInput) || 1));
+                        if (prefs) {
+                          await invoke("update_focus_preferences", {
+                            prefs: {
+                              ...prefs.focusPreferences,
+                              defaultFocusMinutes: fm,
+                              defaultBreakMinutes: bm,
+                              defaultCycles: cy,
+                            },
+                          });
+                        }
+                        const s = await invoke<DesktopLocalState>("start_focus_session", {
+                          focusMinutes: fm,
+                          breakMinutes: bm,
+                          totalCycles: cy,
+                          taskId: focusTaskLink?.id ?? null,
+                          taskTitle: focusTaskLink?.title ?? null,
+                          preTensionScore: focusTaskLink?.resistanceScore ?? null,
+                        });
+                        setState(s);
+                      }}
+                    >
+                      Odağı Başlat ({focusMinInput} dk)
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
+          </div>
         </div>
       )}
 
@@ -900,7 +948,7 @@ export const PopoverApp: React.FC = () => {
         />
       )}
 
-      {/* SETTINGS SCREEN */}
+      {/* SETTINGS SCREEN (SADE HESAP VE SENKRONİZASYON) */}
       {screen === "SETTINGS" && prefs && (
         <div className="scroll-body">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -974,130 +1022,144 @@ export const PopoverApp: React.FC = () => {
             </button>
           </div>
 
+          {/* SADE HESAP VE SENKRONİZASYON KARTI (YALNIZCA E-POSTA + ŞİFRE) */}
           <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 13 }}>Anlık Sunucu (Supabase)</span>
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 800,
-                  padding: "2px 7px",
-                  borderRadius: 6,
-                  background: state?.realtimeConnected ? "var(--routines-fill)" : "var(--surface-var)",
-                  color: state?.realtimeConnected ? "var(--on-routines)" : "var(--on-muted)",
-                  border: `1.5px solid ${state?.realtimeConnected ? "var(--routines-edge)" : "var(--card-border)"}`,
-                }}
-              >
-                {state?.realtimeConnected ? "Canlı Bağlı" : "Çevrimdışı"}
-              </span>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>Hesap ve Senkronizasyon</div>
+              <div style={{ fontSize: 11, color: "var(--on-muted)", marginTop: 2 }}>
+                Verilerin hesabınla cihazlar arasında anlık eşitlenir.
+              </div>
             </div>
-            <input
-              className="field"
-              placeholder="Project URL (https://proje.supabase.co)"
-              value={sbUrlInput}
-              onChange={(e) => setSbUrlInput(e.target.value)}
-            />
-            <input
-              className="field"
-              type="password"
-              placeholder="Publishable / Anon Key (sb_publishable_...)"
-              value={sbKeyInput}
-              onChange={(e) => setSbKeyInput(e.target.value)}
-            />
-            <input
-              className="field"
-              placeholder="E-posta"
-              value={sbEmailInput}
-              onChange={(e) => setSbEmailInput(e.target.value)}
-            />
-            <input
-              className="field"
-              type="password"
-              placeholder={state?.supabaseConfig?.userId ? "Oturum aktif (yeniden giriş için şifre)" : "Şifre"}
-              value={sbPassInput}
-              onChange={(e) => setSbPassInput(e.target.value)}
-            />
-            <button
-              className="tactile-btn amber"
-              disabled={syncBusy}
-              onClick={async () => {
-                setSyncBusy(true);
-                try {
-                  const msg = sbPassInput.trim()
-                    ? await invoke<string>("connect_supabase_and_sync", {
-                        projectUrl: sbUrlInput,
-                        publishableKey: sbKeyInput,
+
+            {!isSupabaseAuthed ? (
+              <>
+                <input
+                  className="field"
+                  placeholder="E-posta"
+                  value={sbEmailInput}
+                  onChange={(e) => setSbEmailInput(e.target.value)}
+                />
+                <div style={{ position: "relative" }}>
+                  <input
+                    className="field"
+                    style={{ paddingRight: 34 }}
+                    type={showPass ? "text" : "password"}
+                    placeholder="Şifre"
+                    value={sbPassInput}
+                    onChange={(e) => setSbPassInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    style={{
+                      position: "absolute",
+                      right: 6,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      background: "none",
+                      border: "none",
+                      color: "var(--on-muted)",
+                      cursor: "pointer",
+                      fontSize: 13,
+                    }}
+                    title={showPass ? "Şifreyi gizle" : "Şifreyi göster"}
+                  >
+                    {showPass ? "🙈" : "👁"}
+                  </button>
+                </div>
+                <button
+                  className="tactile-btn amber"
+                  disabled={syncBusy || !sbEmailInput.trim() || !sbPassInput}
+                  onClick={async () => {
+                    setSyncBusy(true);
+                    try {
+                      const msg = await invoke<string>("connect_supabase_and_sync", {
                         email: sbEmailInput,
                         password: sbPassInput,
-                      })
-                    : await invoke<string>("sync_primary_now");
-                  setSbPassInput("");
-                  showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
-                } catch (err) {
-                  showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
-                } finally {
-                  setSyncBusy(false);
-                }
-              }}
-            >
-              {syncBusy ? "Eşitleniyor..." : "Bağlan & Eşitle"}
-            </button>
+                      });
+                      setSbPassInput("");
+                      showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                    } catch (err) {
+                      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                >
+                  {syncBusy ? "Giriş yapılıyor..." : "Giriş Yap"}
+                </button>
+              </>
+            ) : (
+              <>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                      {state?.supabaseConfig.email || "Bağlı hesap"}
+                    </div>
+                    {(state?.supabaseConfig.lastSyncedAtMillis ?? 0) > 0 && (
+                      <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
+                        Son eşitleme:{" "}
+                        {new Date(state!.supabaseConfig.lastSyncedAtMillis).toLocaleTimeString("tr-TR", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      padding: "2px 7px",
+                      borderRadius: 6,
+                      background: state?.realtimeConnected ? "var(--routines-fill)" : "var(--surface-var)",
+                      color: state?.realtimeConnected ? "var(--on-routines)" : "var(--on-muted)",
+                      border: `1.5px solid ${state?.realtimeConnected ? "var(--routines-edge)" : "var(--card-border)"}`,
+                    }}
+                  >
+                    {state?.realtimeConnected ? "Canlı Bağlı" : "Çevrimdışı"}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className="tactile-btn amber"
+                    style={{ flex: 1 }}
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      try {
+                        const msg = await invoke<string>("sync_primary_now");
+                        showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                      } catch (err) {
+                        showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                      } finally {
+                        setSyncBusy(false);
+                      }
+                    }}
+                  >
+                    Şimdi Eşitle
+                  </button>
+                  <button
+                    className="tactile-btn"
+                    style={{ flex: 1 }}
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      const s = await invoke<DesktopLocalState>("sign_out_supabase");
+                      setState(s);
+                      showIsland("Hesaptan çıkış yapıldı.", "CALM", "var(--card-border)", 2500);
+                    }}
+                  >
+                    Çıkış Yap
+                  </button>
+                </div>
+              </>
+            )}
+
             {state?.supabaseConfig?.lastSyncStatus && (
               <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
                 {state.supabaseConfig.lastSyncStatus}
               </div>
-            )}
-          </div>
-
-          <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ fontWeight: 700, fontSize: 13 }}>Yedek Senkronizasyon (GitHub Gist)</div>
-            <input
-              className="field"
-              type="password"
-              placeholder="GitHub Personal Access Token (gist)"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-            />
-            <input
-              className="field"
-              placeholder="Gist ID (boşsa otomatik oluşturulur)"
-              value={gistIdInput}
-              onChange={(e) => setGistIdInput(e.target.value)}
-            />
-            {state?.syncConfig.gistId && (
-              <button
-                className="tactile-btn"
-                style={{ fontSize: 11 }}
-                onClick={() => {
-                  navigator.clipboard.writeText(state.syncConfig.gistId);
-                  showIsland("Gist ID panoya kopyalandı.", "CALM", "var(--amber-edge)", 2500);
-                }}
-              >
-                Gist ID Kopyala: {state.syncConfig.gistId.slice(0, 12)}...
-              </button>
-            )}
-            <button
-              className="tactile-btn amber"
-              disabled={syncBusy}
-              onClick={async () => {
-                setSyncBusy(true);
-                try {
-                  const msg = await invoke<string>("save_and_sync_now", {
-                    token: tokenInput,
-                    gistId: gistIdInput,
-                  });
-                  showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
-                } catch (err) {
-                  showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
-                } finally {
-                  setSyncBusy(false);
-                }
-              }}
-            >
-              {syncBusy ? "Eşitleniyor..." : "Şimdi Eşitle"}
-            </button>
-            {state?.syncConfig.lastSyncStatus && (
-              <div style={{ fontSize: 11, color: "var(--on-muted)" }}>{state.syncConfig.lastSyncStatus}</div>
             )}
           </div>
 
@@ -1158,13 +1220,13 @@ export const PopoverApp: React.FC = () => {
           </button>
 
           <div style={{ fontSize: 11, color: "var(--on-muted)", textAlign: "center" }}>
-            Kokina Windows v0.9 • Offline-first
+            Kokina Windows v0.9.1 • Offline-first
           </div>
         </div>
       )}
 
-      {/* AMBER FAB (HOME) */}
-      {screen === "HOME" && (
+      {/* AMBER FAB (ODAK SEKMESİNDE AKICI ÖLÇEKLE GİZLENİR) */}
+      {screen === "HOME" && fabScale > 0.04 && (
         <button
           className="tactile-btn amber"
           style={{
@@ -1176,6 +1238,9 @@ export const PopoverApp: React.FC = () => {
             borderRadius: 14,
             fontSize: 22,
             padding: 0,
+            transform: `scale(${fabScale})`,
+            opacity: fabScale,
+            transition: dragOffset === 0 ? "transform 220ms ease, opacity 220ms ease" : "none",
           }}
           onClick={() => setEditorTask("NEW")}
         >
@@ -1183,7 +1248,7 @@ export const PopoverApp: React.FC = () => {
         </button>
       )}
 
-      {/* BLIND DIFFICULTY EVALUATION MODAL */}
+      {/* BLIND DIFFICULTY MODAL */}
       {blindEval && (
         <div className="modal-backdrop">
           <div
@@ -1218,7 +1283,6 @@ export const PopoverApp: React.FC = () => {
             <div style={{ fontSize: 13, fontWeight: 600, color: "var(--on-muted)" }}>
               {blindEval.task.title}
             </div>
-
             <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 6 }}>
               {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
                 <button
@@ -1231,7 +1295,6 @@ export const PopoverApp: React.FC = () => {
                 </button>
               ))}
             </div>
-
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 className="tactile-btn"
@@ -1284,7 +1347,7 @@ export const PopoverApp: React.FC = () => {
       {editorTask && state && (
         <TaskEditorModal
           editingTask={editorTask === "NEW" ? null : editorTask}
-          defaultType={tab}
+          defaultType={activeTabIdx === 1 ? "DAILY_ROUTINE" : "ONE_TIME"}
           state={state}
           onClose={() => setEditorTask(null)}
           onSaved={(s) => {
@@ -1296,6 +1359,195 @@ export const PopoverApp: React.FC = () => {
     </div>
   );
 };
+
+const TaskListSection: React.FC<{
+  isOffDay: boolean;
+  weeklyFocusTask: TaskDto | null;
+  pendingTasks: TaskDto[];
+  handledTasks: TaskDto[];
+  latestTodayLogByTask: Map<number, any>;
+  spinTrigger: number;
+  onStart: (t: TaskDto) => void;
+  onTick: (t: TaskDto) => void;
+  onSkip: (t: TaskDto) => void;
+  onEdit: (t: TaskDto) => void;
+}> = ({
+  isOffDay,
+  weeklyFocusTask,
+  pendingTasks,
+  handledTasks,
+  latestTodayLogByTask,
+  spinTrigger,
+  onStart,
+  onTick,
+  onSkip,
+  onEdit,
+}) => (
+  <>
+    {isOffDay && (
+      <div
+        className="tactile-card"
+        style={{
+          background: "var(--offday-fill)",
+          borderColor: "var(--offday-edge)",
+          boxShadow: "0 3.5px 0 var(--offday-edge)",
+          color: "var(--on-offday)",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          fontSize: 12,
+          fontWeight: 600,
+        }}
+      >
+        <SleepZzzIcon size={16} color="#FFFFFF" />
+        <span>Düşük enerji modu açık • Yalnızca hafif Off-Day adımları gösteriliyor.</span>
+      </div>
+    )}
+
+    {weeklyFocusTask && (
+      <div
+        className="tactile-card"
+        style={{
+          borderColor: "var(--amber-edge)",
+          boxShadow: "0 3.5px 0 var(--amber-edge)",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <span style={{ fontSize: 11, fontWeight: 800, color: "var(--amber-fill)" }}>HAFTANIN ODAĞI</span>
+          <ResistanceRing score={weeklyFocusTask.resistanceScore} size={30} />
+        </div>
+        <div
+          style={{ fontWeight: 800, fontSize: 14, marginBottom: 4, cursor: "pointer" }}
+          onClick={() => onEdit(weeklyFocusTask)}
+        >
+          {weeklyFocusTask.title}
+        </div>
+        {weeklyFocusTask.smallestFirstStep && (
+          <div style={{ fontSize: 12, color: "var(--on-muted)", marginBottom: 8 }}>
+            {weeklyFocusTask.smallestFirstStep}
+          </div>
+        )}
+        {!latestTodayLogByTask.has(weeklyFocusTask.id) && (
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="tactile-btn amber" style={{ flex: 1 }} onClick={() => onStart(weeklyFocusTask)}>
+              Başla
+            </button>
+            <button className="tactile-btn" style={{ flex: 1 }} onClick={() => onTick(weeklyFocusTask)}>
+              Tik
+            </button>
+            <button className="tactile-btn" onClick={() => onSkip(weeklyFocusTask)}>
+              Pas
+            </button>
+          </div>
+        )}
+      </div>
+    )}
+
+    {pendingTasks.length === 0 && !weeklyFocusTask ? (
+      <div className="tactile-card" style={{ textAlign: "center", padding: "20px 14px" }}>
+        <KokinaMascot
+          mood={handledTasks.length > 0 ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
+          size={58}
+          spinTrigger={spinTrigger}
+        />
+        <div style={{ fontSize: 12.5, color: "var(--on-muted)", marginTop: 8 }}>
+          {handledTasks.length > 0
+            ? "Bugünkü liste tamam, zihnin rahat."
+            : isOffDay
+            ? "Off-Day için işaretli adım yok."
+            : "Bugün için sakin bir alan; + ile yeni adım ekle."}
+        </div>
+      </div>
+    ) : (
+      pendingTasks.map((task) => (
+        <div key={task.id} className="tactile-card">
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+            <div style={{ flex: 1, cursor: "pointer" }} onClick={() => onEdit(task)}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontWeight: 700, fontSize: 13.5 }}>{task.title}</span>
+                {task.isOffDayTask && (
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      padding: "2px 4px",
+                      borderRadius: 5,
+                      background: "var(--offday-fill)",
+                      border: "1px solid var(--offday-edge)",
+                    }}
+                  >
+                    <SleepZzzIcon size={11} color="#FFFFFF" />
+                  </span>
+                )}
+              </div>
+              {task.smallestFirstStep && (
+                <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginTop: 3 }}>
+                  {task.smallestFirstStep}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+              <ResistanceRing score={task.resistanceScore} size={32} />
+              <button
+                onClick={() => onSkip(task)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "var(--on-muted)",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Pas
+              </button>
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className={`tactile-btn ${task.type === "ONE_TIME" ? "tasks" : "routines"}`}
+              style={{ flex: 1 }}
+              onClick={() => onStart(task)}
+            >
+              Başla
+            </button>
+            <button className="tactile-btn" style={{ flex: 1 }} onClick={() => onTick(task)}>
+              Tik
+            </button>
+          </div>
+        </div>
+      ))
+    )}
+
+    {handledTasks.length > 0 && (
+      <>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--on-muted)", marginTop: 4 }}>
+          Bugün Kaydedilenler
+        </div>
+        {handledTasks.map((task) => {
+          const log = latestTodayLogByTask.get(task.id);
+          return (
+            <div
+              key={`h-${task.id}`}
+              style={{
+                padding: "8px 10px",
+                borderRadius: 10,
+                background: "var(--surface-var)",
+                opacity: 0.72,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>{task.title}</div>
+              <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                {log?.status === "COMPLETED"
+                  ? `Tamamlandı • Önce ${log.preTensionScore ?? task.resistanceScore} → Sonra ${log.postDifficultyScore ?? "-"}`
+                  : `Bugün pas • ${log?.skipReason ? SKIP_REASON_LABELS[log.skipReason as SkipReason] : ""}`}
+              </div>
+            </div>
+          );
+        })}
+      </>
+    )}
+  </>
+);
 
 const TaskEditorModal: React.FC<{
   editingTask: TaskDto | null;
@@ -1330,9 +1582,10 @@ const TaskEditorModal: React.FC<{
   );
   const [followUpHours, setFollowUpHours] = useState(existingRem.followUpOffsetHours);
 
-  const grad = editingTask && taskType === "DAILY_ROUTINE"
-    ? evaluateHabitStatus(state.payload.taskLogs, editingTask.id, editingTask.resistanceScore)
-    : null;
+  const grad =
+    editingTask && taskType === "DAILY_ROUTINE"
+      ? evaluateHabitStatus(state.payload.taskLogs, editingTask.id, editingTask.resistanceScore)
+      : null;
 
   return (
     <div className="modal-backdrop">

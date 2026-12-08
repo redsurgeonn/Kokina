@@ -1,6 +1,6 @@
 [package]
 name = "kokina-desktop"
-version = "0.9.0"
+version = "0.9.1"
 description = "Kokina Windows — Sistem tepsisi & masaüstü widget üretkenlik uygulaması"
 authors = ["Kokina"]
 edition = "2021"

@@ -23,3 +23,9 @@ keystore.properties
 
 # Keep Room exported schemas in version control for safe future migrations:
 # !app/schemas/
+
+# Kokina Windows (Tauri / Node / Rust) build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

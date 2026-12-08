@@ -1,4 +1,5 @@
 pub mod domain;
+pub mod eco_qos;
 pub mod models;
 pub mod supabase;
 pub mod supabase_config;
@@ -102,11 +103,13 @@ fn toggle_popover(app: &AppHandle, force_show: bool) {
         let is_vis = win.is_visible().unwrap_or(false);
         if is_vis && !force_show {
             let _ = app.emit("kokina-popover-hiding", ());
+            let _ = app.emit("kokina-popover-visibility", false);
             let _ = win.hide();
         } else {
             win_widget::position_popover_near_tray(&win, 380, 640);
             let _ = win.show();
             let _ = win.set_focus();
+            let _ = app.emit("kokina-popover-visibility", true);
             // Popover açıldığında son kontrolden 30+ dk geçtiyse ETag ile kontrol et
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -1669,6 +1672,7 @@ fn spawn_background_loops(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    eco_qos::enable_eco_qos();
     let state_path = resolve_state_path();
     let mut initial = load_state_from_disk(&state_path);
     execute_day_rollover(&mut initial, &today_date_key(), now_millis());
@@ -1797,6 +1801,7 @@ pub fn run() {
                         let pinned = h.state::<AppRuntime>().state.lock().unwrap().popover_pinned;
                         if !pinned {
                             let _ = h.emit("kokina-popover-hiding", ());
+                            let _ = h.emit("kokina-popover-visibility", false);
                             if let Some(w) = h.get_webview_window("main-popover") {
                                 let _ = w.hide();
                             }

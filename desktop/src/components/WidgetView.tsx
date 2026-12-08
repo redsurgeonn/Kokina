@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { IconCheck, IconLayers, IconLock, IconUnlock } from "./icons/KokinaIcons";
 import {
   type DesktopLocalState,
   type TaskType,
@@ -102,18 +103,21 @@ export const WidgetView: React.FC<WidgetViewProps> = ({ taskType }) => {
         <div style={{ display: "flex", gap: 4 }}>
           <button
             className="icon-btn"
-            style={{ width: 24, height: 24, fontSize: 11 }}
+            style={{
+              width: 24,
+              height: 24,
+              borderColor: locked ? "var(--amber-edge)" : undefined,
+            }}
             title={locked ? "Konum Kilitli (Aç)" : "Konumu Kilitle"}
             onClick={toggleLock}
           >
-            {locked ? "🔒" : "🔓"}
+            {locked ? <IconLock size={14} accentColor="var(--amber-fill)" /> : <IconUnlock size={14} />}
           </button>
           <button
             className="icon-btn"
             style={{
               width: 24,
               height: 24,
-              fontSize: 11,
               borderColor: layerMode === "ALWAYS_ON_TOP" ? accentEdge : undefined,
             }}
             title={
@@ -123,7 +127,10 @@ export const WidgetView: React.FC<WidgetViewProps> = ({ taskType }) => {
             }
             onClick={toggleLayer}
           >
-            {layerMode === "ALWAYS_ON_TOP" ? "📌" : "🖥"}
+            <IconLayers
+              size={14}
+              topAccentColor={layerMode === "ALWAYS_ON_TOP" ? accentColor : undefined}
+            />
           </button>
         </div>
       </div>
@@ -162,13 +169,16 @@ export const WidgetView: React.FC<WidgetViewProps> = ({ taskType }) => {
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    fontSize: 12,
-                    fontWeight: 900,
                     cursor: "pointer",
                     flexShrink: 0,
                   }}
                 >
-                  ✓
+                  {done && (
+                    <IconCheck
+                      size={12}
+                      color={isTasks ? "var(--on-tasks)" : "var(--on-routines)"}
+                    />
+                  )}
                 </button>
                 <div
                   onClick={openPopover}

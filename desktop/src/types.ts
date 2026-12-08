@@ -148,7 +148,7 @@ export interface DesktopLocalState {
   widgetRoutines: WidgetWindowConfig;
 }
 
-export function isNewerVersion(candidateTag: string, currentVersion = "0.9"): boolean {
+export function isNewerVersion(candidateTag: string, currentVersion = "1.0.0"): boolean {
   const parse = (v: string) =>
     v
       .trim()

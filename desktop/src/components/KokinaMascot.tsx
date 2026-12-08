@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import type { KokinaMood } from "../types";
 
 interface KokinaMascotProps {
@@ -6,34 +6,39 @@ interface KokinaMascotProps {
   size?: number;
   spinTrigger?: number;
   swipeProgress?: number;
+  swipeRef?: React.MutableRefObject<number>;
   activeTabIndex?: number;
+  paused?: boolean;
   onClick?: () => void;
 }
 
 /**
- * Android v0.9.1 KokinaMascot ile birebir aynı geometri + requestAnimationFrame (60/120/144 Hz VSYNC)
- * göz kırpma, 360° sürekli göz dönmesi ve sekme kaydırma fiziği (göz takibi, ±12° gövde eğimi,
- * squash-stretch ve ikincil yay ataletli papyon yaprak salınımı).
+ * Android v1.0 KokinaMascot ile birebir aynı geometri + sıfır React re-render'lı
+ * requestAnimationFrame (60/120/144 Hz VSYNC) göz kırpma, 360° sürekli göz dönmesi,
+ * sekme kaydırma fiziği ve görünmezken/gizliyken sıfır döngü durdurma.
  */
-export const KokinaMascot: React.FC<KokinaMascotProps> = ({
+export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   mood,
   size = 32,
   spinTrigger = 0,
   swipeProgress = 0,
+  swipeRef,
   activeTabIndex = 0,
+  paused = false,
   onClick,
 }) => {
   const effectiveMood: KokinaMood = mood === "CALM" && activeTabIndex === 2 ? "FOCUSED" : mood;
 
-  const [blink, setBlink] = useState(0);
-  const [orbitDeg, setOrbitDeg] = useState(0);
-  const [bodyTilt, setBodyTilt] = useState(0);
-  const [leafSwing, setLeafSwing] = useState(0);
-  const [eyeSwipe, setEyeSwipe] = useState(0);
+  const leafGroupRef = useRef<SVGGElement | null>(null);
+  const bodyGroupRef = useRef<SVGGElement | null>(null);
+  const leftPupilGroupRef = useRef<SVGGElement | null>(null);
+  const rightPupilGroupRef = useRef<SVGGElement | null>(null);
+  const leftBlinkRef = useRef<SVGRectElement | null>(null);
+  const rightBlinkRef = useRef<SVGRectElement | null>(null);
 
   const spinStartRef = useRef<number | null>(null);
   const lastTriggerRef = useRef(spinTrigger);
-  const targetSwipeRef = useRef(swipeProgress);
+  const fallbackSwipeRef = useRef(swipeProgress);
   const physRef = useRef({
     tilt: 0,
     tiltVel: 0,
@@ -45,7 +50,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
   });
 
   useEffect(() => {
-    targetSwipeRef.current = Math.max(-1, Math.min(1, swipeProgress));
+    fallbackSwipeRef.current = Math.max(-1, Math.min(1, swipeProgress));
   }, [swipeProgress]);
 
   useEffect(() => {
@@ -58,6 +63,11 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
   useEffect(() => {
     let rafId = 0;
     const canBlink = effectiveMood === "CALM" || effectiveMood === "EMPATHETIC";
+    const naturalDx = effectiveMood === "FOCUSED" ? 1.0 : effectiveMood === "EMPATHETIC" ? 0 : 1.2;
+    const naturalDy = effectiveMood === "FOCUSED" ? 0.4 : effectiveMood === "EMPATHETIC" ? 0.8 : -0.8;
+    const baseAngle = Math.atan2(naturalDy, naturalDx);
+    const naturalR = Math.hypot(naturalDx, naturalDy);
+    const maxR = 3.8;
 
     const stepSpring = (pos: number, vel: number, target: number, stiffness: number, damping: number, dt: number) => {
       const force = (target - pos) * stiffness;
@@ -66,70 +76,113 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       return [nextPos, nextVel] as const;
     };
 
+    const applyDom = (tilt: number, leafSwing: number, eyeSwipe: number, blink: number, orbitDeg: number) => {
+      const squashAmt = Math.abs(tilt) / 12;
+      const sx = 1 + squashAmt * 0.045;
+      const sy = 1 - squashAmt * 0.035;
+
+      if (leafGroupRef.current) {
+        leafGroupRef.current.setAttribute("transform", `rotate(${leafSwing.toFixed(2)} 50 78)`);
+      }
+      if (bodyGroupRef.current) {
+        bodyGroupRef.current.setAttribute(
+          "transform",
+          `translate(50 42) rotate(${tilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-50 -42)`
+        );
+      }
+
+      const orbitRad = (orbitDeg * Math.PI) / 180;
+      const halfSin = Math.sin(orbitRad / 2);
+      const r = naturalR + (maxR - naturalR) * halfSin * halfSin;
+      const dx = Math.max(-3.9, Math.min(3.9, r * Math.cos(baseAngle + orbitRad) + eyeSwipe));
+      const dy = r * Math.sin(baseAngle + orbitRad);
+      const pupilTransform = `translate(${dx.toFixed(2)} ${dy.toFixed(2)})`;
+
+      if (leftPupilGroupRef.current) leftPupilGroupRef.current.setAttribute("transform", pupilTransform);
+      if (rightPupilGroupRef.current) rightPupilGroupRef.current.setAttribute("transform", pupilTransform);
+
+      const blinkH = blink > 0.01 ? (16.8 * blink).toFixed(2) : "0";
+      if (leftBlinkRef.current) leftBlinkRef.current.setAttribute("height", blinkH);
+      if (rightBlinkRef.current) rightBlinkRef.current.setAttribute("height", blinkH);
+    };
+
     const loop = (now: number) => {
+      if (paused || document.hidden) {
+        rafId = 0;
+        physRef.current.lastTime = 0;
+        return;
+      }
+
       const p = physRef.current;
       const dt = p.lastTime > 0 ? Math.min(0.05, (now - p.lastTime) / 1000) : 0.016;
       p.lastTime = now;
 
-      const targetSwipe = targetSwipeRef.current;
+      const rawSwipe = swipeRef ? swipeRef.current : fallbackSwipeRef.current;
+      const targetSwipe = Math.max(-1, Math.min(1, rawSwipe));
       [p.tilt, p.tiltVel] = stepSpring(p.tilt, p.tiltVel, targetSwipe * 12, 180, 14, dt);
       [p.leaf, p.leafVel] = stepSpring(p.leaf, p.leafVel, -targetSwipe * 18, 95, 7.5, dt);
       [p.eye, p.eyeVel] = stepSpring(p.eye, p.eyeVel, targetSwipe * 3.6, 160, 13, dt);
 
-      setBodyTilt(Math.abs(p.tilt) < 0.02 ? 0 : p.tilt);
-      setLeafSwing(Math.abs(p.leaf) < 0.02 ? 0 : p.leaf);
-      setEyeSwipe(Math.abs(p.eye) < 0.01 ? 0 : p.eye);
+      const cleanTilt = Math.abs(p.tilt) < 0.02 ? 0 : p.tilt;
+      const cleanLeaf = Math.abs(p.leaf) < 0.02 ? 0 : p.leaf;
+      const cleanEye = Math.abs(p.eye) < 0.01 ? 0 : p.eye;
 
+      let blink = 0;
       if (canBlink) {
         const cycle = now % 4600;
         if (cycle >= 4300 && cycle <= 4450) {
-          setBlink((cycle - 4300) / 150);
+          blink = (cycle - 4300) / 150;
         } else if (cycle > 4450) {
-          setBlink(1 - (cycle - 4450) / 150);
-        } else {
-          setBlink(0);
+          blink = 1 - (cycle - 4450) / 150;
         }
-      } else {
-        setBlink(0);
       }
 
+      let orbitDeg = 0;
       if (spinStartRef.current !== null) {
         const elapsed = now - spinStartRef.current;
         const duration = 320;
         if (elapsed >= duration) {
           spinStartRef.current = null;
-          setOrbitDeg(0);
+          orbitDeg = 0;
         } else {
           const t = elapsed / duration;
           const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-          setOrbitDeg(eased * 360);
+          orbitDeg = eased * 360;
         }
       }
 
+      applyDom(cleanTilt, cleanLeaf, cleanEye, blink, orbitDeg);
       rafId = requestAnimationFrame(loop);
     };
 
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [effectiveMood]);
+    const startIfActive = () => {
+      if (!paused && !document.hidden && rafId === 0) {
+        physRef.current.lastTime = 0;
+        rafId = requestAnimationFrame(loop);
+      } else if ((paused || document.hidden) && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        physRef.current.lastTime = 0;
+      }
+    };
 
-  const naturalDx = effectiveMood === "FOCUSED" ? 1.0 : effectiveMood === "EMPATHETIC" ? 0 : 1.2;
-  const naturalDy = effectiveMood === "FOCUSED" ? 0.4 : effectiveMood === "EMPATHETIC" ? 0.8 : -0.8;
-  const baseAngle = Math.atan2(naturalDy, naturalDx);
-  const naturalR = Math.hypot(naturalDx, naturalDy);
-  const maxR = 3.8;
-  const orbitRad = (orbitDeg * Math.PI) / 180;
-  const halfSin = Math.sin(orbitRad / 2);
-  const r = naturalR + (maxR - naturalR) * halfSin * halfSin;
-  const dx = Math.max(-3.9, Math.min(3.9, r * Math.cos(baseAngle + orbitRad) + eyeSwipe));
-  const dy = r * Math.sin(baseAngle + orbitRad);
+    // İlk karede başlangıç durumunu uygula
+    applyDom(0, 0, 0, 0, 0);
+    startIfActive();
+
+    const onVisChange = () => startIfActive();
+    document.addEventListener("visibilitychange", onVisChange);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisChange);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      physRef.current.lastTime = 0;
+    };
+  }, [effectiveMood, paused, swipeRef]);
 
   const isRotten = effectiveMood === "ROTTEN";
   const berryColor = isRotten ? "#7A3535" : "#DC2626";
   const leafColor = isRotten ? "#6E683B" : "#2EB872";
-  const squashAmt = Math.abs(bodyTilt) / 12;
-  const sx = 1 + squashAmt * 0.045;
-  const sy = 1 - squashAmt * 0.035;
 
   const mouthPath =
     effectiveMood === "FOCUSED"
@@ -151,7 +204,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       style={{ cursor: onClick ? "pointer" : "default", flexShrink: 0 }}
     >
       {/* Sap & Papyon Yapraklar (ikincil yay ataletiyle salınır) */}
-      <g transform={`rotate(${leafSwing.toFixed(2)} 50 78)`}>
+      <g ref={leafGroupRef} style={{ willChange: "transform" }}>
         <line x1="50" y1="74" x2="50" y2="87" stroke={leafColor} strokeWidth="5.6" strokeLinecap="round" />
         <polygon
           fill={leafColor}
@@ -166,7 +219,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       </g>
 
       {/* Gövde + Yüz (kaydırma ivmesiyle ±12° eğim + hafif squash-stretch) */}
-      <g transform={`translate(50 42) rotate(${bodyTilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-50 -42)`}>
+      <g ref={bodyGroupRef} style={{ willChange: "transform" }}>
         <circle cx="50" cy="42" r="34" fill={berryColor} />
 
         {isRotten && (
@@ -218,8 +271,13 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
               </>
             ) : (
               <>
-                <circle cx={cx + dx} cy={40 + dy} r="4.1" fill="#14181C" />
-                <circle cx={cx + dx + 1.65} cy={40 + dy - 1.65} r="1.55" fill="#FFFFFF" />
+                <g
+                  ref={idx === 0 ? leftPupilGroupRef : rightPupilGroupRef}
+                  style={{ willChange: "transform" }}
+                >
+                  <circle cx={cx} cy="40" r="4.1" fill="#14181C" />
+                  <circle cx={cx + 1.65} cy="38.35" r="1.55" fill="#FFFFFF" />
+                </g>
                 {effectiveMood === "FOCUSED" && (
                   <line
                     x1={cx - 6.5}
@@ -231,16 +289,15 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
                     strokeLinecap="round"
                   />
                 )}
-                {blink > 0.01 && (
-                  <rect
-                    x={cx - 8.4}
-                    y={40 - 8.4}
-                    width="16.8"
-                    height={16.8 * blink}
-                    rx="4"
-                    fill="#14181C"
-                  />
-                )}
+                <rect
+                  ref={idx === 0 ? leftBlinkRef : rightBlinkRef}
+                  x={cx - 8.4}
+                  y={40 - 8.4}
+                  width="16.8"
+                  height="0"
+                  rx="4"
+                  fill="#14181C"
+                />
               </>
             )}
           </g>
@@ -250,4 +307,4 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       </g>
     </svg>
   );
-};
+});

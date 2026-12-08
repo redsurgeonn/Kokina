@@ -72,5 +72,7 @@ data class HomeUiState(
     val completeFlow: ActiveCompleteFlow? = null,
     val skipFlow: ActiveSkipFlow? = null,
     val editorFlow: ActiveEditorFlow? = null,
+    val availableUpdateTag: String? = null,
+    val availableUpdateUrl: String? = null,
     val snackbarMessage: String? = null
 )

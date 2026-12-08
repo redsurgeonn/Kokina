@@ -1,0 +1,187 @@
+package com.kisisel.maruzkalma.data.sync
+
+import com.kisisel.maruzkalma.domain.sync.SupabaseCodec
+import com.kisisel.maruzkalma.domain.sync.SupabaseSyncEnvelope
+import com.kisisel.maruzkalma.domain.sync.SupabaseUrlNormalizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+data class SupabaseAuthSession(
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAtMillis: Long,
+    val userId: String,
+    val email: String
+)
+
+/**
+ * Hafif OkHttp tabanlı Supabase Auth + REST istemcisi.
+ * KRİTİK: `sb_publishable_...` anahtarı YALNIZCA `apikey` başlığında gönderilir;
+ * `Authorization: Bearer` başlığına KESİNLİKLE yalnızca girişten dönen JWT `access_token` konur.
+ */
+class SupabaseSyncClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun signInWithPassword(
+        rawUrl: String,
+        publishableKey: String,
+        email: String,
+        password: String
+    ): Result<SupabaseAuthSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            require(root.isNotBlank()) { "Supabase Project URL boş olamaz." }
+            val bodyJson = buildJsonObject {
+                put("email", email.trim())
+                put("password", password)
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/token?grant_type=password")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Giriş başarısız (HTTP ${resp.code})"))
+                }
+                parseAuthSession(rawBody, email.trim())
+            }
+        }
+    }
+
+    suspend fun refreshSession(
+        rawUrl: String,
+        publishableKey: String,
+        refreshToken: String,
+        fallbackEmail: String
+    ): Result<SupabaseAuthSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val bodyJson = buildJsonObject {
+                put("refresh_token", refreshToken)
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/token?grant_type=refresh_token")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Oturum yenilenemedi (HTTP ${resp.code})"))
+                }
+                parseAuthSession(rawBody, fallbackEmail)
+            }
+        }
+    }
+
+    suspend fun fetchSyncRow(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        userId: String
+    ): Result<SupabaseSyncEnvelope?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val encodedUid = URLEncoder.encode(userId, "UTF-8")
+            val request = Request.Builder()
+                .url("$root/rest/v1/kokina_sync?user_id=eq.$encodedUid&select=*")
+                .header("apikey", publishableKey.trim())
+                .header("Authorization", "Bearer $accessToken")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Sunucudan veri okunamadı (HTTP ${resp.code})"))
+                }
+                SupabaseCodec.decodeEnvelopeList(rawBody).firstOrNull()
+            }
+        }
+    }
+
+    suspend fun upsertSyncRow(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        envelope: SupabaseSyncEnvelope
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val payloadJson = SupabaseCodec.encodeEnvelope(envelope)
+            val request = Request.Builder()
+                .url("$root/rest/v1/kokina_sync")
+                .header("apikey", publishableKey.trim())
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json")
+                .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                .post(payloadJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Sunucuya yazılamadı (HTTP ${resp.code})"))
+                }
+            }
+        }
+    }
+
+    private fun parseAuthSession(rawBody: String, fallbackEmail: String): SupabaseAuthSession {
+        val obj = json.parseToJsonElement(rawBody).jsonObject
+        val accessToken = obj["access_token"]?.jsonPrimitive?.content.orEmpty()
+        val refreshToken = obj["refresh_token"]?.jsonPrimitive?.content.orEmpty()
+        val expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
+        val userObj = obj["user"]?.jsonObject
+        val userId = userObj?.get("id")?.jsonPrimitive?.content.orEmpty()
+        val email = userObj?.get("email")?.jsonPrimitive?.content ?: fallbackEmail
+
+        require(accessToken.isNotBlank() && userId.isNotBlank()) {
+            "Geçersiz Supabase oturum yanıtı."
+        }
+        return SupabaseAuthSession(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            expiresAtMillis = System.currentTimeMillis() + (expiresInSec * 1000L),
+            userId = userId,
+            email = email
+        )
+    }
+
+    private fun extractErrorMessage(rawBody: String, fallback: String): String {
+        return runCatching {
+            val obj = json.parseToJsonElement(rawBody).jsonObject
+            obj["error_description"]?.jsonPrimitive?.content
+                ?: obj["msg"]?.jsonPrimitive?.content
+                ?: obj["message"]?.jsonPrimitive?.content
+                ?: fallback
+        }.getOrDefault(fallback)
+    }
+}

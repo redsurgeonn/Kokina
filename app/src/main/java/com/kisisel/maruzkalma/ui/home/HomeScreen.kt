@@ -1,6 +1,8 @@
 package com.kisisel.maruzkalma.ui.home
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
@@ -342,6 +344,46 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (state.availableUpdateTag != null && state.availableUpdateUrl != null) {
+                    item(key = "rotten_update_badge") {
+                        TactileCard(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.availableUpdateUrl))
+                                runCatching { context.startActivity(intent) }
+                            },
+                            borderColor = semantic.amberEdge,
+                            edgeColor = semantic.amberEdge,
+                            cornerRadius = 14.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                KokinaMascot(
+                                    mood = KokinaMood.ROTTEN,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Güncelleme var, Kokina'nı güncelle",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tactile.onSurface
+                                    )
+                                    Text(
+                                        text = "Yeni sürüm: ${state.availableUpdateTag} · GitHub'da aç",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "home_tabs") {
                     TactileSegmentedControl(
                         options = HomeTab.entries,

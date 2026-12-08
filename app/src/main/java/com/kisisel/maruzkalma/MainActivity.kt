@@ -49,8 +49,11 @@ class MainActivity : ComponentActivity() {
 
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    homeViewModel.onForegroundResumed()
+                when (event) {
+                    Lifecycle.Event.ON_START -> homeViewModel.onAppStarted()
+                    Lifecycle.Event.ON_RESUME -> homeViewModel.onForegroundResumed()
+                    Lifecycle.Event.ON_STOP -> homeViewModel.onAppStopped()
+                    else -> Unit
                 }
             }
         )

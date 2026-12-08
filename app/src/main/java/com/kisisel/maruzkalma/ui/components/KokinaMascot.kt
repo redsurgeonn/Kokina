@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -29,7 +30,8 @@ enum class KokinaMood {
     PROUD,
     FOCUSED,
     SLEEPY,
-    EMPATHETIC
+    EMPATHETIC,
+    ROTTEN
 }
 
 /**
@@ -65,10 +67,12 @@ fun KokinaMascot(
     )
     val canBlink = mood == KokinaMood.CALM || mood == KokinaMood.EMPATHETIC
 
-    val berryRed = Color(0xFFDC2626)
+    val isRotten = mood == KokinaMood.ROTTEN
+    val berryColor = if (isRotten) Color(0xFF7A3535) else Color(0xFFDC2626)
+    val rottenSpotColor = Color(0xFF4F2020)
     val inkBlack = Color(0xFF14181C)
     val eyeWhite = Color(0xFFFFFFFF)
-    val leafEmerald = Color(0xFF2EB872)
+    val leafColor = if (isRotten) Color(0xFF6E683B) else Color(0xFF2EB872)
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -80,9 +84,9 @@ fun KokinaMascot(
         val blink = if (canBlink) blinkState.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
 
-        // 1. Alt merkezden inen kısa düz zümrüt sap
+        // 1. Alt merkezden inen kısa düz sap
         drawLine(
-            color = leafEmerald,
+            color = leafColor,
             start = Offset(px(50f), px(74f)),
             end = Offset(px(50f), px(87f)),
             strokeWidth = px(5.6f),
@@ -118,13 +122,37 @@ fun KokinaMascot(
             lineTo(px(50f), px(85.5f))
             close()
         }
-        drawPath(path = leftLeaf, color = leafEmerald)
-        drawPath(path = rightLeaf, color = leafEmerald)
+        if (isRotten) {
+            val leafPivot = Offset(px(50f), px(84f))
+            rotate(degrees = -14f, pivot = leafPivot) {
+                drawPath(path = leftLeaf, color = leafColor)
+            }
+            rotate(degrees = 14f, pivot = leafPivot) {
+                drawPath(path = rightLeaf, color = leafColor)
+            }
+        } else {
+            drawPath(path = leftLeaf, color = leafColor)
+            drawPath(path = rightLeaf, color = leafColor)
+        }
 
-        // 3. Dış kontursuz, tam yuvarlak, mat kırmızı Kokina meyvesi
+        // 3. Dış kontursuz, tam yuvarlak meyve gövdesi
         val berryCenter = Offset(px(50f), px(42f))
         val berryRadius = px(34f)
-        drawCircle(color = berryRed, radius = berryRadius, center = berryCenter)
+        drawCircle(color = berryColor, radius = berryRadius, center = berryCenter)
+
+        // Çürümüş Kokina: 2 ufak düz koyu leke (#4F2020), sıfır degrade
+        if (isRotten) {
+            drawCircle(
+                color = rottenSpotColor,
+                radius = px(4.6f),
+                center = Offset(px(29f), px(57f))
+            )
+            drawCircle(
+                color = rottenSpotColor,
+                radius = px(3.4f),
+                center = Offset(px(68f), px(23f))
+            )
+        }
 
         // 4. İki büyük yuvarlak göz (kırmızı dairenin tamamen içinde, dış kenardan asla taşmaz)
         val leftEyeCenter = Offset(px(37f), px(40f))
@@ -171,6 +199,39 @@ fun KokinaMascot(
                         topLeft = Offset(center.x - innerEyeRadius, center.y - innerEyeRadius),
                         size = Size(innerEyeRadius * 2f, innerEyeRadius * 1.9f)
                     )
+                }
+            }
+
+            KokinaMood.ROTTEN -> {
+                listOf(leftEyeCenter, rightEyeCenter).forEachIndexed { idx, center ->
+                    // Sersem/yorgun küçük göz bebeği
+                    val offsetDx = if (idx == 0) px(-1.2f) else px(1.4f)
+                    drawCircle(
+                        color = inkBlack,
+                        radius = px(3.1f),
+                        center = Offset(center.x + offsetDx, center.y + px(2.4f))
+                    )
+                    // Yarı düşmüş yorgun göz kapağı
+                    val clip = Path().apply {
+                        addOval(Rect(center = center, radius = innerEyeRadius))
+                    }
+                    clipPath(clip, ClipOp.Intersect) {
+                        val lidTilt = if (idx == 0) -10f else 10f
+                        rotate(degrees = lidTilt, pivot = center) {
+                            drawRect(
+                                color = berryColor,
+                                topLeft = Offset(center.x - innerEyeRadius - px(2f), center.y - innerEyeRadius - px(2f)),
+                                size = Size(innerEyeRadius * 2f + px(4f), innerEyeRadius * 1.15f + px(2f))
+                            )
+                            drawLine(
+                                color = inkBlack,
+                                start = Offset(center.x - innerEyeRadius - px(1f), center.y + px(1.2f)),
+                                end = Offset(center.x + innerEyeRadius + px(1f), center.y + px(1.2f)),
+                                strokeWidth = px(2.6f),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
                 }
             }
 
@@ -255,6 +316,15 @@ fun KokinaMascot(
                 KokinaMood.PROUD -> {
                     moveTo(px(44f), px(55.5f))
                     quadraticTo(px(50f), px(62.5f), px(56f), px(55.5f))
+                }
+                KokinaMood.ROTTEN -> {
+                    // Üzgün ters kavisli/dalgalı minik ağız
+                    moveTo(px(43.5f), px(61.5f))
+                    cubicTo(
+                        px(46.5f), px(56.5f),
+                        px(53.5f), px(56.5f),
+                        px(56.5f), px(61.5f)
+                    )
                 }
                 else -> {
                     moveTo(px(45f), px(56.5f))

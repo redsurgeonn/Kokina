@@ -6,6 +6,7 @@ import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -24,4 +25,8 @@ class AppContainer(context: Context) {
         onLocalDataMutated = { syncManager.scheduleDebouncedSync() }
     )
     val backupManager: BackupManager = BackupManager(database = database)
+    val updateChecker: GitHubUpdateChecker = GitHubUpdateChecker(
+        appContext = appContext,
+        preferencesRepository = preferencesRepository
+    )
 }

@@ -3,12 +3,14 @@ package com.kisisel.maruzkalma.ui.home
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.kisisel.maruzkalma.BuildConfig
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 import com.kisisel.maruzkalma.domain.evaluation.EvaluationFeedbackGenerator
 import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
 import com.kisisel.maruzkalma.domain.focus.FocusPreferences
@@ -20,6 +22,7 @@ import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.score.ScoreCalculator
+import com.kisisel.maruzkalma.domain.update.VersionComparator
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.timer.FocusAlarmScheduler
 import com.kisisel.maruzkalma.timer.FocusAlarmSoundPlayer
@@ -42,7 +45,8 @@ import kotlinx.coroutines.launch
 class HomeViewModel(
     private val repository: ExposureRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val syncManager: KokinaSyncManager
+    private val syncManager: KokinaSyncManager,
+    private val updateChecker: GitHubUpdateChecker
 ) : ViewModel() {
 
     private val currentDateKeyFlow = MutableStateFlow(DateKeyProvider.todayKey())
@@ -125,6 +129,11 @@ class HomeViewModel(
             }
         }
 
+        val hasUpdate = VersionComparator.isNewer(
+            candidateTag = prefs.updateCache.latestReleaseTag,
+            currentVersion = BuildConfig.VERSION_NAME
+        ) && prefs.updateCache.latestReleaseUrl.isNotBlank()
+
         HomeUiState(
             currentDateKey = dateKey,
             selectedTab = selectedTab,
@@ -145,6 +154,8 @@ class HomeViewModel(
             completeFlow = dialogs.completeFlow,
             skipFlow = dialogs.skipFlow,
             editorFlow = dialogs.editorFlow,
+            availableUpdateTag = if (hasUpdate) prefs.updateCache.latestReleaseTag else null,
+            availableUpdateUrl = if (hasUpdate) prefs.updateCache.latestReleaseUrl else null,
             snackbarMessage = dialogs.snackbarMessage
         )
     }.stateIn(
@@ -152,6 +163,17 @@ class HomeViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState(currentDateKey = currentDateKeyFlow.value)
     )
+
+    fun onAppStarted() {
+        syncManager.onAppForegrounded()
+        viewModelScope.launch {
+            updateChecker.checkForUpdates(force = false)
+        }
+    }
+
+    fun onAppStopped() {
+        syncManager.onAppBackgrounded()
+    }
 
     fun onForegroundResumed() {
         suppressQueueUntilResume = false
@@ -163,8 +185,6 @@ class HomeViewModel(
                 showSnackbar("Yeni gün temiz bir panoyla başladı.")
             }
             openNextPendingEvaluationIfNeeded(resetSessionTotal = true)
-            // Offline-first: internet varsa arka planda sessizce eşitle
-            syncManager.syncNow(silent = true)
         }
     }
 

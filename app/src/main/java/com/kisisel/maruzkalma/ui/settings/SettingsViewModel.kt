@@ -10,6 +10,8 @@ import com.kisisel.maruzkalma.data.backup.BackupResult
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
+import com.kisisel.maruzkalma.data.update.UpdateCheckResult
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.sync.SyncResult
 import com.kisisel.maruzkalma.worker.WorkScheduler
@@ -25,15 +27,17 @@ class SettingsViewModel(
     private val repository: ExposureRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val backupManager: BackupManager,
-    private val syncManager: KokinaSyncManager
+    private val syncManager: KokinaSyncManager,
+    private val updateChecker: GitHubUpdateChecker
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
 
     val uiState: StateFlow<SettingsUiState> = combine(
         preferencesRepository.preferencesFlow,
+        syncManager.realtimeState,
         transientState
-    ) { prefs, transient ->
+    ) { prefs, realtimeState, transient ->
         SettingsUiState(
             themeMode = prefs.themeMode,
             dailyScoreTarget = prefs.dailyScoreTarget,
@@ -47,6 +51,9 @@ class SettingsViewModel(
             endOfDayNotificationHour = prefs.endOfDayNotificationHour,
             endOfDayNotificationMinute = prefs.endOfDayNotificationMinute,
             syncConfig = prefs.syncConfig,
+            supabaseConfig = prefs.supabaseConfig,
+            realtimeState = realtimeState,
+            updateCache = prefs.updateCache,
             isBusy = transient.isBusy,
             snackbarMessage = transient.snackbarMessage
         )
@@ -96,6 +103,56 @@ class SettingsViewModel(
             preferencesRepository.resetTargetsToRecommended()
             syncManager.scheduleDebouncedSync()
             showMessage("Hedefler önerilen değerlere sıfırlandı.")
+        }
+    }
+
+    fun connectSupabaseAndSync(
+        projectUrl: String,
+        publishableKey: String,
+        email: String,
+        password: String
+    ) {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = syncManager.connectSupabaseAndSync(
+                rawProjectUrl = projectUrl,
+                publishableKey = publishableKey,
+                email = email,
+                password = password
+            )
+            val message = when (result) {
+                is SyncResult.Success -> result.message
+                is SyncResult.Failure -> result.message
+                SyncResult.NotConfigured -> "Supabase bilgileri eksik."
+            }
+            transientState.update { it.copy(isBusy = false, snackbarMessage = message) }
+        }
+    }
+
+    fun syncSupabaseNow() {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = syncManager.syncNow(silent = false)
+            val message = when (result) {
+                is SyncResult.Success -> result.message
+                is SyncResult.Failure -> result.message
+                SyncResult.NotConfigured -> "Önce Supabase bağlantısını kurun."
+            }
+            transientState.update { it.copy(isBusy = false, snackbarMessage = message) }
+        }
+    }
+
+    fun checkUpdatesManually() {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = updateChecker.checkForUpdates(force = true)
+            val msg = when (result) {
+                is UpdateCheckResult.UpdateAvailable -> "Yeni sürüm hazır: ${result.tag}"
+                UpdateCheckResult.UpToDate -> "Kokina güncel (v${BuildConfig.VERSION_NAME})."
+                UpdateCheckResult.SkippedThrottle -> "Kokina güncel."
+                is UpdateCheckResult.Failure -> result.message
+            }
+            transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
         }
     }
 

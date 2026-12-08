@@ -342,6 +342,147 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "supabase_sync_section") {
+                var sbUrl by remember(state.supabaseConfig.projectUrl) {
+                    mutableStateOf(state.supabaseConfig.projectUrl)
+                }
+                var sbKey by remember(state.supabaseConfig.publishableKey) {
+                    mutableStateOf(state.supabaseConfig.publishableKey)
+                }
+                var sbEmail by remember(state.supabaseConfig.email) {
+                    mutableStateOf(state.supabaseConfig.email)
+                }
+                var sbPassword by remember { mutableStateOf("") }
+
+                SettingsSectionCard(
+                    title = "Anlık Sunucu (Supabase)",
+                    subtitle = "Birincil anlık senkronizasyon. Ön plandayken WebSocket ile cihazlar arası anlık eşitler, arka planda sıfır soket tutar."
+                ) {
+                    val statusBadgeShape = RoundedCornerShape(8.dp)
+                    val isConnected = state.realtimeState == com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState.CONNECTED
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Bağlantı durumu",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurfaceVariant
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(statusBadgeShape)
+                                .background(if (isConnected) semantic.routinesFill else tactile.surfaceVariant)
+                                .border(
+                                    1.5.dp,
+                                    if (isConnected) semantic.routinesEdge else tactile.cardBorder,
+                                    statusBadgeShape
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = state.realtimeState.labelTr,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isConnected) semantic.onRoutines else tactile.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = sbUrl,
+                        onValueChange = { sbUrl = it },
+                        label = { Text("Project URL") },
+                        placeholder = { Text("https://proje.supabase.co") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = sbKey,
+                        onValueChange = { sbKey = it },
+                        label = { Text("Publishable / Anon Key") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = sbEmail,
+                        onValueChange = { sbEmail = it },
+                        label = { Text("E-posta") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = sbPassword,
+                        onValueChange = { sbPassword = it },
+                        label = { Text("Şifre") },
+                        placeholder = {
+                            Text(
+                                if (state.supabaseConfig.isAuthenticated) "Oturum aktif (yeniden giriş için gir)" else "Şifrenizi girin"
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    TactileButton(
+                        onClick = {
+                            if (sbPassword.isNotBlank()) {
+                                viewModel.connectSupabaseAndSync(sbUrl, sbKey, sbEmail, sbPassword)
+                                sbPassword = ""
+                            } else if (state.supabaseConfig.isAuthenticated) {
+                                viewModel.syncSupabaseNow()
+                            } else {
+                                viewModel.showMessage("Giriş için şifre girin.")
+                            }
+                        },
+                        enabled = !state.isBusy,
+                        variant = TactileButtonVariant.ACCENT,
+                        accentFillOverride = semantic.amberFill,
+                        accentEdgeOverride = semantic.amberEdge,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Sync,
+                            contentDescription = null,
+                            tint = semantic.onAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Bağlan & Eşitle",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = semantic.onAmber
+                        )
+                    }
+
+                    if (state.supabaseConfig.lastSyncedAtMillis > 0L) {
+                        val formatted = remember(state.supabaseConfig.lastSyncedAtMillis) {
+                            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                                .format(Date(state.supabaseConfig.lastSyncedAtMillis))
+                        }
+                        Text(
+                            text = "Son eşitleme: $formatted",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                    if (state.supabaseConfig.lastSyncStatus.isNotBlank()) {
+                        Text(
+                            text = state.supabaseConfig.lastSyncStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             item(key = "device_sync_section") {
                 var tokenInput by remember(state.syncConfig.token) {
                     mutableStateOf(state.syncConfig.token)
@@ -591,12 +732,26 @@ fun SettingsScreen(
             }
 
             item(key = "app_version") {
-                Text(
-                    text = "Kokina v${BuildConfig.VERSION_NAME} · Offline-first (${BuildConfig.APPLICATION_ID})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tactile.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TactileButton(
+                        onClick = viewModel::checkUpdatesManually,
+                        enabled = !state.isBusy,
+                        variant = TactileButtonVariant.SECONDARY,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Güncellemeleri Kontrol Et",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Kokina v${BuildConfig.VERSION_NAME} · Offline-first (${BuildConfig.APPLICATION_ID})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tactile.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
             }
         }
     }

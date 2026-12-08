@@ -20,8 +20,13 @@ import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderJson
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPreferencesDto
+import com.kisisel.maruzkalma.domain.sync.SupabaseCodec
+import com.kisisel.maruzkalma.domain.sync.SupabaseConfig
 import com.kisisel.maruzkalma.domain.sync.SyncConfig
 import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
+import com.kisisel.maruzkalma.domain.update.UpdateCacheCodec
+import com.kisisel.maruzkalma.domain.update.UpdateCacheState
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -55,6 +60,8 @@ data class UserPreferences(
     val focusPreferences: FocusPreferences = FocusPreferences(),
     val activeFocusSession: ActiveFocusSession? = null,
     val syncConfig: SyncConfig = SyncConfig(),
+    val supabaseConfig: SupabaseConfig = SupabaseConfig(),
+    val updateCache: UpdateCacheState = UpdateCacheState(),
     val itemUpdatedAtMillis: Map<String, Long> = emptyMap(),
     val deletedTaskIds: Map<String, Long> = emptyMap(),
     val preferencesUpdatedAtMillis: Long = 0L
@@ -91,6 +98,8 @@ class UserPreferencesRepository(context: Context) {
         val FOCUS_PREFERENCES_JSON = stringPreferencesKey("focus_preferences_json")
         val ACTIVE_FOCUS_SESSION_JSON = stringPreferencesKey("active_focus_session_json")
         val SYNC_CONFIG_JSON = stringPreferencesKey("sync_config_json")
+        val SUPABASE_CONFIG_JSON = stringPreferencesKey("supabase_config_json")
+        val UPDATE_CACHE_JSON = stringPreferencesKey("update_cache_json")
         val ITEM_UPDATED_AT_JSON = stringPreferencesKey("item_updated_at_json")
         val DELETED_TASK_IDS_JSON = stringPreferencesKey("deleted_task_ids_json")
         val PREFS_UPDATED_AT_MILLIS = longPreferencesKey("prefs_updated_at_millis")
@@ -135,6 +144,8 @@ class UserPreferencesRepository(context: Context) {
                 focusPreferences = FocusScheduleCalculator.decodePrefs(prefs[Keys.FOCUS_PREFERENCES_JSON]),
                 activeFocusSession = FocusScheduleCalculator.decodeSession(prefs[Keys.ACTIVE_FOCUS_SESSION_JSON]),
                 syncConfig = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON]),
+                supabaseConfig = SupabaseCodec.decodeConfig(prefs[Keys.SUPABASE_CONFIG_JSON]),
+                updateCache = UpdateCacheCodec.decode(prefs[Keys.UPDATE_CACHE_JSON]),
                 itemUpdatedAtMillis = SyncJsonCodec.decodeLongMap(prefs[Keys.ITEM_UPDATED_AT_JSON]),
                 deletedTaskIds = SyncJsonCodec.decodeLongMap(prefs[Keys.DELETED_TASK_IDS_JSON]),
                 preferencesUpdatedAtMillis = prefs[Keys.PREFS_UPDATED_AT_MILLIS] ?: 0L
@@ -355,6 +366,45 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.SYNC_CONFIG_JSON] = SyncJsonCodec.encodeConfig(
                 current.copy(lastSyncStatus = statusMessage)
             )
+        }
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        val existing = getPreferencesOnce().supabaseConfig.deviceId
+        if (existing.isNotBlank()) return existing
+        val generated = "android-${UUID.randomUUID().toString().take(12)}"
+        dataStore.edit { prefs ->
+            val current = SupabaseCodec.decodeConfig(prefs[Keys.SUPABASE_CONFIG_JSON])
+            if (current.deviceId.isBlank()) {
+                prefs[Keys.SUPABASE_CONFIG_JSON] = SupabaseCodec.encodeConfig(
+                    current.copy(deviceId = generated)
+                )
+            }
+        }
+        return getPreferencesOnce().supabaseConfig.deviceId.ifBlank { generated }
+    }
+
+    suspend fun setSupabaseConfig(config: SupabaseConfig) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SUPABASE_CONFIG_JSON] = SupabaseCodec.encodeConfig(config)
+        }
+    }
+
+    suspend fun updateSupabaseStatus(statusMessage: String, syncedAtMillis: Long? = null) {
+        dataStore.edit { prefs ->
+            val current = SupabaseCodec.decodeConfig(prefs[Keys.SUPABASE_CONFIG_JSON])
+            prefs[Keys.SUPABASE_CONFIG_JSON] = SupabaseCodec.encodeConfig(
+                current.copy(
+                    lastSyncStatus = statusMessage,
+                    lastSyncedAtMillis = syncedAtMillis ?: current.lastSyncedAtMillis
+                )
+            )
+        }
+    }
+
+    suspend fun setUpdateCache(cache: UpdateCacheState) {
+        dataStore.edit { prefs ->
+            prefs[Keys.UPDATE_CACHE_JSON] = UpdateCacheCodec.encode(cache)
         }
     }
 

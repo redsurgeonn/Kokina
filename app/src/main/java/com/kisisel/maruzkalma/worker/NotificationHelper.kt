@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -17,9 +18,11 @@ object NotificationHelper {
     const val CHANNEL_DAILY_REMINDER = "daily_reminder_channel"
     const val CHANNEL_END_OF_DAY = "end_of_day_channel"
     const val CHANNEL_ROUTINE_REMINDER = "routine_reminder_channel"
+    const val CHANNEL_APP_UPDATE = "kokina_app_update_channel"
 
     private const val NOTIFICATION_ID_DAILY_REMINDER = 1001
     private const val NOTIFICATION_ID_END_OF_DAY = 1002
+    private const val NOTIFICATION_ID_APP_UPDATE = 1003
     private const val NOTIFICATION_ID_ROUTINE_BASE = 2000
 
     fun ensureChannels(context: Context) {
@@ -50,9 +53,18 @@ object NotificationHelper {
             description = "Rutin başlangıç ve takip kontrolü bildirimleri."
         }
 
+        val updateChannel = NotificationChannel(
+            CHANNEL_APP_UPDATE,
+            "Uygulama Güncellemeleri",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Yeni Kokina sürümü yayınlandığında tek seferlik bildirim."
+        }
+
         manager.createNotificationChannel(reminderChannel)
         manager.createNotificationChannel(endOfDayChannel)
         manager.createNotificationChannel(routineChannel)
+        manager.createNotificationChannel(updateChannel)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -156,6 +168,37 @@ object NotificationHelper {
         }
 
         NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+    }
+
+    fun showUpdateAvailableNotification(
+        context: Context,
+        versionTag: String,
+        releaseUrl: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_APP_UPDATE,
+            viewIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_APP_UPDATE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Kokina")
+            .setContentText("Yeni Kokina sürümü hazır ($versionTag) — Kokina'nı güncelle")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        NotificationManagerCompat.from(context)
+            .notify(NOTIFICATION_ID_APP_UPDATE, notification)
     }
 
     private fun createLaunchPendingIntent(context: Context): PendingIntent? {

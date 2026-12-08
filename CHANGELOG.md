@@ -1,5 +1,14 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.9 — 2026-12-08
+Dokuzuncu sürüm (`versionCode = 10`, `versionName = "0.9"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu; yeni ayarlar DataStore içinde saklanır).
+
+### Yenilikler ve İyileştirmeler
+- **"Çürümüş Kokina" (`KokinaMood.ROTTEN`) & Açılışta GitHub Güncelleme Kontrolü**: `KokinaMascot` bileşenine soluk çürük bordo-kahverengi gövde (`#7A3535`), 2 düz koyu leke (`#4F2020`), ~14° sarkık zeytin-kahverengi sap/yaprak (`#6E683B`), yarı düşmüş yorgun göz kapakları ve üzgün dalgalı ağızla `ROTTEN` mimik durumu eklendi. `GitHubUpdateChecker` yalnızca açılışta (`ON_START`) `If-None-Match` (`ETag`) ve 30 dk sınırıyla yeni sürümü kontrol eder; güncelleme varsa tek seferlik yerel bildirim gönderir ve ana ekranda `ROTTEN` maskotlu dokunsal güncelleme rozeti gösterir (tıklayınca GitHub Release sayfasını tarayıcıda açar).
+- **Anlık Sunucu Entegrasyonu (Supabase Auth + REST + Ön Plan WebSocket Realtime)**: Hafif OkHttp tabanlı `SupabaseSyncClient` ve `SupabaseRealtimeClient` eklendi. `SupabaseUrlNormalizer` ile `/rest/v1/` son ekleri otomatik temizlenir; `sb_publishable_...` anahtarı yalnızca `apikey` başlığı ve WebSocket `?apikey=` parametresinde kullanılır (`Authorization: Bearer` yalnızca Auth JWT `access_token` taşır). Uygulama ön plandayken (`ON_START` → `ON_STOP`) WebSocket `postgres_changes` üzerinden başka cihazlardan gelen güncellemeleri anında `KokinaSyncMerger` ile birleştirir, alta alınınca soketi kapatır; yerel değişikliklerde 1.5 sn debounce ile `UPSERT` yapar.
+- **Ayarlar → Anlık Sunucu (Supabase) & Manuel Güncelleme Kontrolü**: Project URL, Publishable Key, E-posta, Şifre alanları, canlı bağlantı durumu rozeti (`Canlı Bağlı` / `Çevrimdışı`), son eşitleme zamanı ve manuel "Güncellemeleri Kontrol Et" butonu eklendi.
+- **Birim Testleri**: `VersionComparatorTest`, `SupabaseUrlNormalizerTest` ve `SupabasePayloadEnvelopeTest` eklendi.
+
 ## v0.8 — 2026-12-08
 Sekizinci sürüm (`versionCode = 9`, `versionName = "0.8"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu; yeni kalıcı veriler DataStore JSON alanlarında saklanır).
 

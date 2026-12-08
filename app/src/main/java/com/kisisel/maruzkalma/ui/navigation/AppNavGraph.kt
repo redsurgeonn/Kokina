@@ -102,7 +102,8 @@ class HomeViewModelFactory(
         return HomeViewModel(
             repository = container.exposureRepository,
             preferencesRepository = container.preferencesRepository,
-            syncManager = container.syncManager
+            syncManager = container.syncManager,
+            updateChecker = container.updateChecker
         ) as T
     }
 }
@@ -128,7 +129,8 @@ private class SettingsViewModelFactory(
             repository = container.exposureRepository,
             preferencesRepository = container.preferencesRepository,
             backupManager = container.backupManager,
-            syncManager = container.syncManager
+            syncManager = container.syncManager,
+            updateChecker = container.updateChecker
         ) as T
     }
 }

@@ -10,6 +10,10 @@ import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncMerger
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPayload
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPreferencesDto
+import com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState
+import com.kisisel.maruzkalma.domain.sync.SupabaseConfig
+import com.kisisel.maruzkalma.domain.sync.SupabaseSyncEnvelope
+import com.kisisel.maruzkalma.domain.sync.SupabaseUrlNormalizer
 import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
 import com.kisisel.maruzkalma.domain.sync.SyncResult
 import com.kisisel.maruzkalma.widget.WidgetUpdater
@@ -18,29 +22,236 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.Instant
 
 class KokinaSyncManager(
     private val appContext: Context,
     private val database: AppDatabase,
     private val preferencesRepository: UserPreferencesRepository,
-    private val client: GitHubGistSyncClient = GitHubGistSyncClient()
+    private val gistClient: GitHubGistSyncClient = GitHubGistSyncClient(),
+    private val supabaseClient: SupabaseSyncClient = SupabaseSyncClient(),
+    private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient()
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private var debounceJob: Job? = null
 
+    val realtimeState: StateFlow<RealtimeConnectionState> = realtimeClient.connectionState
+
     fun scheduleDebouncedSync() {
         debounceJob?.cancel()
         debounceJob = syncScope.launch {
-            delay(3_000L)
+            val prefs = preferencesRepository.getPreferencesOnce()
+            val delayMs = if (prefs.supabaseConfig.isAuthenticated) 1_500L else 3_000L
+            delay(delayMs)
             syncNow(silent = true)
         }
     }
 
-    suspend fun syncNow(silent: Boolean = false): SyncResult = mutex.withLock {
+    /**
+     * Uygulama ön plana geldiğinde (`ON_START`) çağrılır: Supabase yapılandırılmışsa
+     * ön plan WebSocket dinleyicisini başlatır ve ilk eşitlemeyi yapar.
+     */
+    fun onAppForegrounded() {
+        syncScope.launch {
+            val prefs = preferencesRepository.getPreferencesOnce()
+            if (prefs.supabaseConfig.isAuthenticated) {
+                syncSupabaseInternal(silent = true)
+                startRealtimeIfConfigured()
+            } else if (prefs.syncConfig.token.isNotBlank()) {
+                syncGistInternal(silent = true)
+            }
+        }
+    }
+
+    /**
+     * Uygulama alta alındığında (`ON_STOP`) WebSocket'i temizce kapatır (arka planda sıfır soket).
+     */
+    fun onAppBackgrounded() {
+        realtimeClient.disconnect()
+    }
+
+    suspend fun connectSupabaseAndSync(
+        rawProjectUrl: String,
+        publishableKey: String,
+        email: String,
+        password: String
+    ): SyncResult {
+        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(rawProjectUrl)
+        if (normalizedUrl.isBlank() || publishableKey.isBlank() || email.isBlank() || password.isBlank()) {
+            return SyncResult.Failure("URL, Publishable Key, e-posta ve şifre gereklidir.")
+        }
+
+        val deviceId = preferencesRepository.getOrCreateDeviceId()
+        val authResult = supabaseClient.signInWithPassword(
+            rawUrl = normalizedUrl,
+            publishableKey = publishableKey.trim(),
+            email = email.trim(),
+            password = password
+        )
+
+        val session = authResult.getOrElse { err ->
+            val msg = err.message ?: "Supabase girişi başarısız."
+            preferencesRepository.updateSupabaseStatus(msg)
+            return SyncResult.Failure(msg)
+        }
+
+        val updatedConfig = SupabaseConfig(
+            projectUrl = normalizedUrl,
+            publishableKey = publishableKey.trim(),
+            email = session.email,
+            accessToken = session.accessToken,
+            refreshToken = session.refreshToken,
+            accessTokenExpiresAtMillis = session.expiresAtMillis,
+            userId = session.userId,
+            deviceId = deviceId,
+            lastSyncedAtMillis = 0L,
+            lastSyncStatus = "Giriş başarılı, eşitleniyor..."
+        )
+        preferencesRepository.setSupabaseConfig(updatedConfig)
+
+        val syncRes = syncSupabaseInternal(silent = false)
+        startRealtimeIfConfigured()
+        return syncRes
+    }
+
+    suspend fun syncNow(silent: Boolean = false): SyncResult {
+        val prefs = preferencesRepository.getPreferencesOnce()
+        if (prefs.supabaseConfig.isAuthenticated) {
+            return syncSupabaseInternal(silent = silent)
+        }
+        if (prefs.syncConfig.token.isNotBlank()) {
+            return syncGistInternal(silent = silent)
+        }
+        return SyncResult.NotConfigured
+    }
+
+    private suspend fun startRealtimeIfConfigured() {
+        val config = ensureFreshSupabaseConfig() ?: return
+        val deviceId = config.deviceId.ifBlank { preferencesRepository.getOrCreateDeviceId() }
+        realtimeClient.connect(
+            rawRootUrl = config.projectUrl,
+            publishableKey = config.publishableKey,
+            accessToken = config.accessToken,
+            userId = config.userId,
+            localDeviceId = deviceId,
+            onRemoteEnvelope = { remoteEnvelope ->
+                syncScope.launch {
+                    handleRealtimeRemoteEnvelope(remoteEnvelope)
+                }
+            }
+        )
+    }
+
+    private suspend fun handleRealtimeRemoteEnvelope(remoteEnvelope: SupabaseSyncEnvelope) = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val localPayload = buildLocalPayload(now)
+        val merged = KokinaSyncMerger.merge(
+            local = localPayload,
+            remote = remoteEnvelope.payload,
+            nowMillis = now
+        )
+        applyMergedPayloadLocally(merged)
+        preferencesRepository.updateSupabaseStatus(
+            statusMessage = "Anlık güncelleme alındı (${merged.tasks.size} görev).",
+            syncedAtMillis = now
+        )
+        WidgetUpdater.refreshAll(appContext)
+    }
+
+    private suspend fun ensureFreshSupabaseConfig(): SupabaseConfig? {
+        val current = preferencesRepository.getPreferencesOnce().supabaseConfig
+        if (!current.isAuthenticated) return null
+
+        val now = System.currentTimeMillis()
+        val needsRefresh = current.accessToken.isBlank() ||
+            (current.accessTokenExpiresAtMillis > 0L && now >= current.accessTokenExpiresAtMillis - 120_000L)
+
+        if (!needsRefresh) return current
+        if (current.refreshToken.isBlank()) return current
+
+        val refreshed = supabaseClient.refreshSession(
+            rawUrl = current.projectUrl,
+            publishableKey = current.publishableKey,
+            refreshToken = current.refreshToken,
+            fallbackEmail = current.email
+        ).getOrNull() ?: return current
+
+        val updated = current.copy(
+            accessToken = refreshed.accessToken,
+            refreshToken = refreshed.refreshToken.ifBlank { current.refreshToken },
+            accessTokenExpiresAtMillis = refreshed.expiresAtMillis,
+            userId = refreshed.userId.ifBlank { current.userId }
+        )
+        preferencesRepository.setSupabaseConfig(updated)
+        return updated
+    }
+
+    private suspend fun syncSupabaseInternal(silent: Boolean): SyncResult = mutex.withLock {
+        val config = ensureFreshSupabaseConfig() ?: return@withLock SyncResult.NotConfigured
+        val deviceId = config.deviceId.ifBlank { preferencesRepository.getOrCreateDeviceId() }
+        val now = System.currentTimeMillis()
+        val localPayload = buildLocalPayload(now)
+
+        val remoteResult = supabaseClient.fetchSyncRow(
+            rawUrl = config.projectUrl,
+            publishableKey = config.publishableKey,
+            accessToken = config.accessToken,
+            userId = config.userId
+        )
+
+        val remoteEnvelope = remoteResult.getOrElse { err ->
+            val msg = err.message ?: "Çevrimdışı veya sunucuya erişilemedi."
+            if (!silent) {
+                preferencesRepository.updateSupabaseStatus(msg)
+            }
+            return@withLock SyncResult.Failure(msg)
+        }
+
+        val mergedPayload = if (remoteEnvelope != null) {
+            KokinaSyncMerger.merge(local = localPayload, remote = remoteEnvelope.payload, nowMillis = now)
+        } else {
+            localPayload
+        }
+
+        applyMergedPayloadLocally(mergedPayload)
+
+        val outgoing = SupabaseSyncEnvelope(
+            userId = config.userId,
+            payload = mergedPayload,
+            updatedAt = Instant.ofEpochMilli(now).toString(),
+            deviceId = deviceId
+        )
+
+        val upsertResult = supabaseClient.upsertSyncRow(
+            rawUrl = config.projectUrl,
+            publishableKey = config.publishableKey,
+            accessToken = config.accessToken,
+            envelope = outgoing
+        )
+
+        return@withLock upsertResult.fold(
+            onSuccess = {
+                val msg = "Supabase eşitlendi (${mergedPayload.tasks.size} görev, ${mergedPayload.taskLogs.size} kayıt)."
+                preferencesRepository.updateSupabaseStatus(msg, syncedAtMillis = now)
+                WidgetUpdater.refreshAll(appContext)
+                SyncResult.Success(message = msg, gistId = config.userId)
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Sunucuya yazılamadı."
+                if (!silent) {
+                    preferencesRepository.updateSupabaseStatus(msg)
+                }
+                SyncResult.Failure(msg)
+            }
+        )
+    }
+
+    private suspend fun syncGistInternal(silent: Boolean): SyncResult = mutex.withLock {
         val prefs = preferencesRepository.getPreferencesOnce()
         val token = prefs.syncConfig.token.trim()
         if (token.isBlank()) {
@@ -53,7 +264,7 @@ class KokinaSyncManager(
 
         if (existingGistId.isBlank()) {
             val encoded = SyncJsonCodec.encodePayload(localPayload)
-            val created = client.createPrivateGist(token = token, contentJson = encoded)
+            val created = gistClient.createPrivateGist(token = token, contentJson = encoded)
             return@withLock created.fold(
                 onSuccess = { newGistId ->
                     preferencesRepository.updateSyncResult(
@@ -76,7 +287,7 @@ class KokinaSyncManager(
             )
         }
 
-        val remoteResult = client.fetchGistContent(token = token, gistId = existingGistId)
+        val remoteResult = gistClient.fetchGistContent(token = token, gistId = existingGistId)
         val remoteRaw = remoteResult.getOrElse { error ->
             val msg = error.message ?: "Çevrimdışı veya Gist erişilemedi."
             if (!silent) {
@@ -95,7 +306,7 @@ class KokinaSyncManager(
         applyMergedPayloadLocally(mergedPayload)
 
         val mergedJson = SyncJsonCodec.encodePayload(mergedPayload)
-        val uploadResult = client.updateGistContent(
+        val uploadResult = gistClient.updateGistContent(
             token = token,
             gistId = existingGistId,
             contentJson = mergedJson

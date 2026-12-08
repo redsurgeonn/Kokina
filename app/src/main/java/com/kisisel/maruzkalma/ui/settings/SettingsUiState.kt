@@ -2,7 +2,10 @@ package com.kisisel.maruzkalma.ui.settings
 
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState
+import com.kisisel.maruzkalma.domain.sync.SupabaseConfig
 import com.kisisel.maruzkalma.domain.sync.SyncConfig
+import com.kisisel.maruzkalma.domain.update.UpdateCacheState
 
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -17,6 +20,9 @@ data class SettingsUiState(
     val endOfDayNotificationHour: Int = 22,
     val endOfDayNotificationMinute: Int = 0,
     val syncConfig: SyncConfig = SyncConfig(),
+    val supabaseConfig: SupabaseConfig = SupabaseConfig(),
+    val realtimeState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
+    val updateCache: UpdateCacheState = UpdateCacheState(),
     val isBusy: Boolean = false,
     val snackbarMessage: String? = null
 )

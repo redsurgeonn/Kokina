@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CenterFocusStrong
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
@@ -125,10 +124,10 @@ fun WeeklyFocusCard(
                         modifier = Modifier.weight(1.3f)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
+                            imageVector = KokinaIcons.Play,
                             contentDescription = null,
                             tint = semantic.onAmber,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -146,7 +145,7 @@ fun WeeklyFocusCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Check,
+                            imageVector = KokinaIcons.Check,
                             contentDescription = null,
                             tint = tactile.onSurface,
                             modifier = Modifier.size(17.dp)

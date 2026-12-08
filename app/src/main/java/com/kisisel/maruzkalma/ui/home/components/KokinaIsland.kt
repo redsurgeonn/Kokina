@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,13 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.kisisel.maruzkalma.R
 import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
 import com.kisisel.maruzkalma.domain.focus.FocusPhase
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
@@ -172,7 +169,7 @@ fun KokinaIsland(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Check,
+                                    imageVector = KokinaIcons.Check,
                                     contentDescription = "Bitir",
                                     tint = semantic.onAmber,
                                     modifier = Modifier.size(15.dp)
@@ -259,7 +256,7 @@ fun KokinaIsland(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                                        imageVector = KokinaIcons.SleepZz,
                                         contentDescription = null,
                                         tint = semantic.onOffDay,
                                         modifier = Modifier.size(15.dp)

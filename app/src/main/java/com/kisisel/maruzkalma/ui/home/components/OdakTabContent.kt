@@ -18,13 +18,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -53,6 +56,7 @@ import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
 import com.kisisel.maruzkalma.domain.focus.FocusPhase
 import com.kisisel.maruzkalma.domain.focus.FocusPreferences
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileButton
@@ -380,69 +384,72 @@ fun OdakTabContent(
                 TactileCard(contentPadding = PaddingValues(16.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Hızlı Başlangıç (Sadece Başla)",
+                            text = "Hazır Başlangıç",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = tactile.onSurface
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            listOf(2, 5).forEach { quickMin ->
-                                TactileButton(
-                                    onClick = { onStartFocus(quickMin, 0, 1) },
-                                    variant = TactileButtonVariant.ACCENT,
-                                    accentFillOverride = semantic.amberFill,
-                                    accentEdgeOverride = semantic.amberEdge,
-                                    modifier = Modifier.weight(1f)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            listOf(listOf(5, 25), listOf(45, 60)).forEach { rowPresets ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = "$quickMin dk Başla",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = semantic.onAmber
-                                    )
+                                    rowPresets.forEach { presetMin ->
+                                        TactileButton(
+                                            onClick = { onStartFocus(presetMin, 0, 1) },
+                                            variant = TactileButtonVariant.ACCENT,
+                                            accentFillOverride = semantic.amberFill,
+                                            accentEdgeOverride = semantic.amberEdge,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = KokinaIcons.Play,
+                                                contentDescription = null,
+                                                tint = semantic.onAmber,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "$presetMin dk Başla",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = semantic.onAmber
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+                            TactileButton(
+                                onClick = { onStartFocus(90, 0, 1) },
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = KokinaIcons.Play,
+                                    contentDescription = null,
+                                    tint = semantic.onAmber,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "90 dk Başla",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
                             }
                         }
 
                         Text(
-                            text = "Standart Odak Aralıkları",
+                            text = "Özel Odak Ayarı",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = tactile.onSurface
+                            color = tactile.onSurface,
+                            modifier = Modifier.padding(top = 4.dp)
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(15, 25, 45).forEach { preset ->
-                                val selected = parsedFocus == preset
-                                val shape = RoundedCornerShape(10.dp)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(shape)
-                                        .background(if (selected) semantic.amberFill else tactile.surfaceVariant)
-                                        .border(
-                                            1.5.dp,
-                                            if (selected) semantic.amberEdge else tactile.cardBorder,
-                                            shape
-                                        )
-                                        .clickable { focusMinutesText = preset.toString() }
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "$preset dk",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) semantic.onAmber else tactile.onSurface
-                                    )
-                                }
-                            }
-                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -493,6 +500,13 @@ fun OdakTabContent(
                             accentEdgeOverride = semantic.amberEdge,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            Icon(
+                                imageVector = KokinaIcons.Play,
+                                contentDescription = null,
+                                tint = semantic.onAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Odağı Başlat ($parsedFocus dk)",
                                 style = MaterialTheme.typography.labelLarge,
@@ -546,17 +560,29 @@ fun OdakTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Bitiş Sesi",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = tactile.onSurface
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = KokinaIcons.Bell,
+                                contentDescription = null,
+                                tint = semantic.amberFill,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = customSoundLabel ?: "Varsayılan sistem alarm sesi",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tactile.onSurfaceVariant
-                            )
+                            Column {
+                                Text(
+                                    text = "Bitiş Sesi",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = tactile.onSurface
+                                )
+                                Text(
+                                    text = customSoundLabel ?: "Varsayılan sistem alarm sesi",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (customSoundUri != null) {

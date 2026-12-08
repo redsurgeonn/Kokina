@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.domain.score.DailyPerformanceRow
 import com.kisisel.maruzkalma.domain.score.PerformancePeriod
@@ -407,7 +408,6 @@ private fun WeeklyTableRow(row: DailyPerformanceRow) {
     } else {
         "-"
     }
-    val targetText = if (row.targetMet) "✓" else "${row.targetPercent}%"
 
     Row(
         modifier = Modifier
@@ -420,14 +420,27 @@ private fun WeeklyTableRow(row: DailyPerformanceRow) {
         Text(prePost, style = MaterialTheme.typography.bodyMedium, color = tactile.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.weight(1.4f))
         Text("${row.totalScore}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tactile.onSurface, textAlign = TextAlign.End, modifier = Modifier.weight(0.9f))
         Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = targetText,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-            color = if (row.targetMet) semantic.amberFill else tactile.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(0.9f)
-        )
+        Box(
+            modifier = Modifier.weight(0.9f),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            if (row.targetMet) {
+                Icon(
+                    imageVector = KokinaIcons.Check,
+                    contentDescription = "Hedef tamamlandı",
+                    tint = semantic.routinesFill,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Text(
+                    text = "${row.targetPercent}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tactile.onSurfaceVariant,
+                    textAlign = TextAlign.End
+                )
+            }
+        }
     }
 }
 

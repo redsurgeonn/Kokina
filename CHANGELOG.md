@@ -1,5 +1,14 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.0 — 2026-12-08
+Kararlı v1.0 sürümü (`versionCode = 12`, `versionName = "1.0"`). Mevcut v0.9.1 kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Üst Bar Temizliği & 52.dp `KokinaMascot`**: `HomeScreen` üst barındaki "Kokina" metin başlığı kaldırıldı; sol köşedeki `KokinaMascot` **`52.dp`** boyutuna büyütülerek yüz ifadesi, göz bebekleri, göz kırpma, sekme kaydırma takibi ve zümrüt papyon yaprak salınımı belirginleştirildi. Sağ tarafta `Off-Day` kapsülü, `Performans` çubuk grafiği ikonu ve `Ayarlar` çark ikonu dengeli hizalandı.
+- **Yeni Yatay Günlük Enerji Barı**: Eski üst bar puan kapsülü kaldırılıp **Görevler · Rutinler · Odak** sekme çubuğunun hemen üstüne tam genişlikte, mat 3D dokunsal `DailyEnergyBar` yerleştirildi. Gün içi dolum yumuşak animasyonla kehribar renkte ilerler, günlük hedef (`>= 100%`) tamamlandığında zümrüt yeşile döner ve dokunulduğunda Performans ekranına geçer.
+- **Odak Sekmesi 5 Hazır Başlangıç Preset'i (`5 / 25 / 45 / 60 / 90 dk`)**: `OdakTabContent` hızlı başlangıç alanı dakika etiketli 5 mat 3D dokunsal preset butonuyla (`5 dk Başla`, `25 dk Başla`, `45 dk Başla`, `60 dk Başla`, `90 dk Başla`) yenilendi; altındaki özel Odak/Mola/Döngü ve bitiş sesi/titreşim kontrolleri korundu.
+- **Sıfır Emoji & Ortak Geometrik Vektör İkon Dili (`KokinaIcons`)**: Arayüzdeki tüm kalan sistem/metin sembolleri temizlenerek `2.dp`–`2.2.dp` çizgi kalınlıklı özel geometrik `ImageVector` ikon seti (`Bolt`, `SleepZz`, `BarChart`, `SettingsGear`, `Play`, `Check`, `Bell`, `Sync`, `Add`) tüm ekranlarda ortaklaştırıldı.
+
 ## v0.9.1 — 2026-12-08
 Onuncu sürüm (`versionCode = 11`, `versionName = "0.9.1"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu).
 

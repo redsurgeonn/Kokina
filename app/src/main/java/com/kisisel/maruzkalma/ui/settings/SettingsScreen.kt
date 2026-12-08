@@ -28,12 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -78,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.BuildConfig
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
@@ -470,7 +469,7 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Sync,
+                                    imageVector = KokinaIcons.Sync,
                                     contentDescription = null,
                                     tint = semantic.onAmber,
                                     modifier = Modifier.size(16.dp)
@@ -880,7 +879,7 @@ private fun TargetEditorRow(
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Add,
+                    imageVector = KokinaIcons.Add,
                     contentDescription = "Artır",
                     tint = tactile.onSurface,
                     modifier = Modifier.size(18.dp)

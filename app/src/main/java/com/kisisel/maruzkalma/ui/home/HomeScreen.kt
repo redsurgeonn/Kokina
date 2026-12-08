@@ -6,9 +6,11 @@ import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -36,11 +38,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,7 +63,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -75,10 +71,10 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.kisisel.maruzkalma.R
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileCard
@@ -204,9 +200,9 @@ fun HomeScreen(
             topBar = {
                 TopAppBar(
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Box(
+                            modifier = Modifier.padding(vertical = 2.dp),
+                            contentAlignment = Alignment.CenterStart
                         ) {
                             KokinaMascot(
                                 mood = when {
@@ -215,7 +211,7 @@ fun HomeScreen(
                                     else -> KokinaMood.CALM
                                 },
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(52.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -224,37 +220,6 @@ fun HomeScreen(
                                 swipeProgress = pagerState.currentPageOffsetFraction,
                                 activeTabIndex = pagerState.currentPage
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Kokina",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = tactile.onSurface
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(tactile.surfaceVariant)
-                                        .border(1.dp, semantic.amberEdge, RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onNavigateToPerformance)
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Bolt,
-                                        contentDescription = "Günlük Puan",
-                                        tint = semantic.amberFill,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "${state.todayScore} / ${state.dailyScoreTarget}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tactile.onSurface
-                                    )
-                                }
-                            }
                         }
                     },
                     actions = {
@@ -290,7 +255,7 @@ fun HomeScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                                    imageVector = KokinaIcons.SleepZz,
                                     contentDescription = "Off-Day Modu",
                                     tint = if (state.isOffDayMode) semantic.onOffDay else semantic.offDay,
                                     modifier = Modifier.size(16.dp)
@@ -306,17 +271,19 @@ fun HomeScreen(
 
                         IconButton(onClick = onNavigateToPerformance) {
                             Icon(
-                                imageVector = Icons.Outlined.BarChart,
+                                imageVector = KokinaIcons.BarChart,
                                 contentDescription = "Performans",
-                                tint = semantic.amberFill
+                                tint = semantic.amberFill,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
                         IconButton(onClick = onNavigateToSettings) {
                             Icon(
-                                imageVector = Icons.Outlined.Settings,
+                                imageVector = KokinaIcons.SettingsGear,
                                 contentDescription = "Ayarlar",
-                                tint = tactile.onSurface
+                                tint = tactile.onSurface,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     },
@@ -345,7 +312,7 @@ fun HomeScreen(
                             }
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Add,
+                                imageVector = KokinaIcons.Add,
                                 contentDescription = "Yeni ekle",
                                 tint = semantic.onAmber
                             )
@@ -360,6 +327,16 @@ fun HomeScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                // Günlük Enerji Barı (sekmelerin hemen üstünde)
+                DailyEnergyBar(
+                    todayScore = state.todayScore,
+                    dailyScoreTarget = state.dailyScoreTarget,
+                    onClick = onNavigateToPerformance,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+
                 // 3 Sekmeli Akıcı Dokunsal Sekme Çubuğu
                 FluidThreeTabBar(
                     pagePosition = pagePosition,
@@ -376,7 +353,7 @@ fun HomeScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
                 )
 
                 val onStartTaskToOdak: (TaskEntity) -> Unit = { task ->
@@ -537,6 +514,136 @@ fun HomeScreen(
             },
             onArchive = viewModel::archiveTask
         )
+    }
+}
+
+@Composable
+private fun DailyEnergyBar(
+    todayScore: Int,
+    dailyScoreTarget: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+    val target = dailyScoreTarget.coerceAtLeast(1)
+    val rawFraction = todayScore.toFloat() / target.toFloat()
+    val progressTarget = rawFraction.coerceIn(0f, 1f)
+    val percent = (rawFraction * 100f).roundToInt()
+    val isCompleted = todayScore >= target
+    val remaining = (target - todayScore).coerceAtLeast(0)
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = progressTarget,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "energy_bar_progress"
+    )
+    val barFillColor by animateColorAsState(
+        targetValue = if (isCompleted) semantic.routinesFill else semantic.amberFill,
+        animationSpec = tween(durationMillis = 320),
+        label = "energy_bar_fill"
+    )
+    val barEdgeColor by animateColorAsState(
+        targetValue = if (isCompleted) semantic.routinesEdge else semantic.amberEdge,
+        animationSpec = tween(durationMillis = 320),
+        label = "energy_bar_edge"
+    )
+
+    val barShape = RoundedCornerShape(14.dp)
+    val borderColor = if (isCompleted) barEdgeColor else tactile.cardBorder
+    val edgeColor = if (isCompleted) barEdgeColor else tactile.cardEdge
+
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(top = 3.5.dp)
+                .clip(barShape)
+                .background(edgeColor)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 3.5.dp)
+                .clip(barShape)
+                .background(tactile.cardBackground)
+                .border(1.5.dp, borderColor, barShape)
+                .clickable(onClick = onClick)
+        ) {
+            if (animatedProgress > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(animatedProgress)
+                            .background(barFillColor.copy(alpha = if (tactile.isDark) 0.24f else 0.22f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(animatedProgress)
+                            .height(3.5.dp)
+                            .background(barFillColor)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = KokinaIcons.Bolt,
+                        contentDescription = "Günlük Enerji",
+                        tint = barFillColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "$todayScore / $dailyScoreTarget",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tactile.onSurface
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isCompleted) {
+                        Icon(
+                            imageVector = KokinaIcons.Check,
+                            contentDescription = "Günlük hedef tamamlandı",
+                            tint = semantic.routinesFill,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "%$percent",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = semantic.routinesFill
+                        )
+                    } else {
+                        Text(
+                            text = "%$percent • $remaining kaldı",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -713,7 +820,7 @@ private fun TaskListPage(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                            imageVector = KokinaIcons.SleepZz,
                             contentDescription = null,
                             tint = semantic.onOffDay,
                             modifier = Modifier.size(18.dp)

@@ -1,6 +1,8 @@
 pub mod domain;
 pub mod models;
+pub mod supabase;
 pub mod sync;
+pub mod updater;
 pub mod win_widget;
 
 use crate::domain::{
@@ -11,11 +13,16 @@ use crate::domain::{
 use crate::models::{
     ActionFeedbackResponse, ActiveFocusSession, DesktopLocalState, FocusPhase, FocusPreferences,
     HabitTrackingMode, KokinaSyncPayload, LogStatus, PendingEvaluationItem, RoutineReminderConfig,
-    SkipReason, TaskDto, TaskLogDto, TaskType, ThemeMode, WidgetLayerMode,
+    SkipReason, SupabaseConfig, SupabaseSyncEnvelope, TaskDto, TaskLogDto, TaskType, ThemeMode,
+    WidgetLayerMode,
 };
+use crate::supabase::{normalize_supabase_root_url, to_realtime_ws_url, SupabaseRestClient};
 use crate::sync::{FetchOutcome, GitHubGistClient};
-use chrono::{Local, Timelike};
+use crate::updater::check_github_release;
+use chrono::{Local, Timelike, Utc};
+use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -26,13 +33,17 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::Message;
 
 pub struct AppRuntime {
     pub state: Arc<Mutex<DesktopLocalState>>,
     pub state_path: PathBuf,
     pub sync_client: Arc<GitHubGistClient>,
+    pub supabase_client: Arc<SupabaseRestClient>,
     pub push_notify: Arc<Notify>,
+    pub realtime_wake: Arc<Notify>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -53,7 +64,10 @@ impl AppRuntime {
         };
         self.save_to_disk(&snapshot);
         let _ = app.emit("kokina-state-updated", &snapshot);
-        if trigger_push && !snapshot.sync_config.token.trim().is_empty() {
+        if trigger_push
+            && (snapshot.supabase_config.is_authenticated()
+                || !snapshot.sync_config.token.trim().is_empty())
+        {
             self.push_notify.notify_one();
         }
         snapshot
@@ -92,8 +106,202 @@ fn toggle_popover(app: &AppHandle, force_show: bool) {
             win_widget::position_popover_near_tray(&win, 380, 640);
             let _ = win.show();
             let _ = win.set_focus();
+            // Popover açıldığında son kontrolden 30+ dk geçtiyse ETag ile kontrol et
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = run_update_check_internal(&app_clone, false).await;
+            });
         }
     }
+}
+
+async fn run_update_check_internal(app: &AppHandle, force: bool) -> Result<String, String> {
+    let runtime = app.state::<AppRuntime>();
+    let current_cache = {
+        let s = runtime.state.lock().unwrap();
+        s.update_cache.clone()
+    };
+
+    let outcome = check_github_release(&current_cache, force).await?;
+    let notify_tag = outcome.updated_cache.latest_release_tag.clone();
+
+    {
+        let mut s = runtime.state.lock().unwrap();
+        s.update_cache = outcome.updated_cache;
+    }
+    runtime.persist_and_broadcast(app, false);
+
+    if outcome.should_notify && !notify_tag.is_empty() {
+        let _ = app
+            .notification()
+            .builder()
+            .title("Kokina")
+            .body(format!("Yeni Kokina sürümü hazır ({notify_tag}) — Kokina'nı güncelle"))
+            .show();
+    }
+
+    Ok(outcome.message)
+}
+
+fn ensure_device_id(state: &mut DesktopLocalState) -> String {
+    if !state.supabase_config.device_id.trim().is_empty() {
+        return state.supabase_config.device_id.clone();
+    }
+    let id = format!("win-{:x}", now_millis());
+    state.supabase_config.device_id = id.clone();
+    id
+}
+
+async fn ensure_fresh_supabase_config(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+) -> Option<SupabaseConfig> {
+    let current = {
+        let s = runtime.state.lock().unwrap();
+        s.supabase_config.clone()
+    };
+    if !current.is_authenticated() {
+        return None;
+    }
+    let now = now_millis();
+    let needs_refresh = current.access_token.trim().is_empty()
+        || (current.access_token_expires_at_millis > 0
+            && now >= current.access_token_expires_at_millis - 120_000);
+
+    if !needs_refresh || current.refresh_token.trim().is_empty() {
+        return Some(current);
+    }
+
+    if let Ok(refreshed) = runtime
+        .supabase_client
+        .refresh_session(
+            &current.project_url,
+            &current.publishable_key,
+            &current.refresh_token,
+            &current.email,
+        )
+        .await
+    {
+        let updated = {
+            let mut s = runtime.state.lock().unwrap();
+            s.supabase_config.access_token = refreshed.access_token;
+            if !refreshed.refresh_token.is_empty() {
+                s.supabase_config.refresh_token = refreshed.refresh_token;
+            }
+            s.supabase_config.access_token_expires_at_millis = refreshed.expires_at_millis;
+            if !refreshed.user_id.is_empty() {
+                s.supabase_config.user_id = refreshed.user_id;
+            }
+            s.supabase_config.clone()
+        };
+        runtime.persist_and_broadcast(app, false);
+        return Some(updated);
+    }
+
+    Some(current)
+}
+
+async fn perform_supabase_sync(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    silent: bool,
+) -> Result<String, String> {
+    let _guard = runtime.sync_lock.lock().await;
+    let Some(cfg) = ensure_fresh_supabase_config(app, runtime).await else {
+        return Err("Supabase oturumu yapılandırılmadı.".to_string());
+    };
+
+    let now = now_millis();
+    let (local_payload, device_id) = {
+        let mut s = runtime.state.lock().unwrap();
+        let did = ensure_device_id(&mut s);
+        (s.payload.clone(), did)
+    };
+
+    let remote_row = match runtime
+        .supabase_client
+        .fetch_sync_row(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &cfg.user_id,
+        )
+        .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            if !silent {
+                let mut s = runtime.state.lock().unwrap();
+                s.supabase_config.last_sync_status = err.clone();
+                drop(s);
+                runtime.persist_and_broadcast(app, false);
+            }
+            return Err(err);
+        }
+    };
+
+    let merged = if let Some(env) = remote_row {
+        merge_sync_payloads(&local_payload, &env.payload, now)
+    } else {
+        local_payload
+    };
+
+    let outgoing = SupabaseSyncEnvelope {
+        user_id: cfg.user_id.clone(),
+        payload: merged.clone(),
+        updated_at: Utc::now().to_rfc3339(),
+        device_id,
+    };
+
+    if let Err(err) = runtime
+        .supabase_client
+        .upsert_sync_row(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &outgoing,
+        )
+        .await
+    {
+        if !silent {
+            let mut s = runtime.state.lock().unwrap();
+            s.supabase_config.last_sync_status = err.clone();
+            drop(s);
+            runtime.persist_and_broadcast(app, false);
+        }
+        return Err(err);
+    }
+
+    let msg = format!(
+        "Supabase eşitlendi ({} görev, {} kayıt).",
+        merged.tasks.len(),
+        merged.task_logs.len()
+    );
+    {
+        let mut s = runtime.state.lock().unwrap();
+        s.payload = merged;
+        s.supabase_config.last_synced_at_millis = now;
+        s.supabase_config.last_sync_status = msg.clone();
+    }
+    runtime.persist_and_broadcast(app, false);
+    Ok(msg)
+}
+
+async fn apply_realtime_remote_envelope(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    remote_env: SupabaseSyncEnvelope,
+) {
+    let _guard = runtime.sync_lock.lock().await;
+    let now = now_millis();
+    {
+        let mut s = runtime.state.lock().unwrap();
+        let merged = merge_sync_payloads(&s.payload, &remote_env.payload, now);
+        s.supabase_config.last_synced_at_millis = now;
+        s.supabase_config.last_sync_status = format!("Anlık güncelleme alındı ({} görev).", merged.tasks.len());
+        s.payload = merged;
+    }
+    runtime.persist_and_broadcast(app, false);
 }
 
 fn apply_widget_visibility(app: &AppHandle, label: &str, visible: bool) {
@@ -968,6 +1176,76 @@ fn open_popover_from_widget(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn connect_supabase_and_sync(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    project_url: String,
+    publishable_key: String,
+    email: String,
+    password: String,
+) -> Result<String, String> {
+    let normalized = normalize_supabase_root_url(&project_url);
+    if normalized.is_empty() || publishable_key.trim().is_empty() || email.trim().is_empty() || password.is_empty() {
+        return Err("URL, Publishable Key, e-posta ve şifre gereklidir.".to_string());
+    }
+
+    let session = runtime
+        .supabase_client
+        .sign_in_with_password(&normalized, &publishable_key, &email, &password)
+        .await?;
+
+    {
+        let mut s = runtime.state.lock().unwrap();
+        let device_id = ensure_device_id(&mut s);
+        s.supabase_config = SupabaseConfig {
+            project_url: normalized,
+            publishable_key: publishable_key.trim().to_string(),
+            email: session.email,
+            access_token: session.access_token,
+            refresh_token: session.refresh_token,
+            access_token_expires_at_millis: session.expires_at_millis,
+            user_id: session.user_id,
+            device_id,
+            last_synced_at_millis: 0,
+            last_sync_status: "Giriş başarılı, eşitleniyor...".to_string(),
+        };
+    }
+    runtime.persist_and_broadcast(&app, false);
+    runtime.realtime_wake.notify_one();
+    perform_supabase_sync(&app, &runtime, false).await
+}
+
+#[tauri::command]
+async fn sync_primary_now(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+) -> Result<String, String> {
+    let has_supabase = runtime
+        .state
+        .lock()
+        .unwrap()
+        .supabase_config
+        .is_authenticated();
+    if has_supabase {
+        perform_supabase_sync(&app, &runtime, false).await
+    } else {
+        perform_sync_now(&app, &runtime, false, false).await
+    }
+}
+
+#[tauri::command]
+async fn check_updates_now(app: AppHandle, force: bool) -> Result<String, String> {
+    run_update_check_internal(&app, force).await
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("Tarayıcı açılamadı: {e}"))
+}
+
+#[tauri::command]
 async fn save_and_sync_now(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
@@ -1066,18 +1344,145 @@ fn read_audio_file_base64(file_path: String) -> Result<String, String> {
 // ==================== BACKGROUND SCHEDULER ====================
 
 fn spawn_background_loops(app: AppHandle) {
-    // 1) 3 saniye debounced push döngüsü
+    // 1) Debounced push döngüsü (Supabase 1.5 sn, Gist 3 sn)
     let app_push = app.clone();
     tauri::async_runtime::spawn(async move {
         let runtime = app_push.state::<AppRuntime>();
         loop {
             runtime.push_notify.notified().await;
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            let _ = perform_sync_now(&app_push, &runtime, false, true).await;
+            let use_supabase = runtime
+                .state
+                .lock()
+                .unwrap()
+                .supabase_config
+                .is_authenticated();
+            let wait_ms = if use_supabase { 1500 } else { 3000 };
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            if use_supabase {
+                let _ = perform_supabase_sync(&app_push, &runtime, true).await;
+            } else {
+                let _ = perform_sync_now(&app_push, &runtime, false, true).await;
+            }
         }
     });
 
-    // 2) 45 saniyede bir hafif ETag pull kontrolü
+    // 2) Supabase Realtime WebSocket dinleyicisi (25 sn heartbeat + üstel geri çekilme)
+    let app_rt = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let runtime = app_rt.state::<AppRuntime>();
+        let mut backoff_secs: u64 = 2;
+
+        loop {
+            let Some(cfg) = ensure_fresh_supabase_config(&app_rt, &runtime).await else {
+                runtime.realtime_wake.notified().await;
+                backoff_secs = 2;
+                continue;
+            };
+
+            let ws_url = to_realtime_ws_url(&cfg.project_url, &cfg.publishable_key);
+            if ws_url.is_empty() {
+                runtime.realtime_wake.notified().await;
+                continue;
+            }
+
+            let local_device_id = {
+                let mut s = runtime.state.lock().unwrap();
+                ensure_device_id(&mut s)
+            };
+
+            match tokio_tungstenite::connect_async(&ws_url).await {
+                Ok((ws_stream, _)) => {
+                    backoff_secs = 2;
+                    {
+                        let mut s = runtime.state.lock().unwrap();
+                        s.realtime_connected = true;
+                    }
+                    runtime.persist_and_broadcast(&app_rt, false);
+
+                    let (mut write, mut read) = ws_stream.split();
+                    let join_payload = json!({
+                        "topic": "realtime:public:kokina_sync",
+                        "event": "phx_join",
+                        "payload": {
+                            "config": {
+                                "broadcast": { "self": false },
+                                "presence": { "key": "" },
+                                "postgres_changes": [{
+                                    "event": "*",
+                                    "schema": "public",
+                                    "table": "kokina_sync",
+                                    "filter": format!("user_id=eq.{}", cfg.user_id)
+                                }]
+                            },
+                            "access_token": cfg.access_token
+                        },
+                        "ref": "1"
+                    });
+                    let _ = write.send(Message::Text(join_payload.to_string())).await;
+
+                    let mut hb = tokio::time::interval(std::time::Duration::from_secs(25));
+                    hb.tick().await;
+                    let mut ref_num: u64 = 2;
+
+                    loop {
+                        tokio::select! {
+                            _ = hb.tick() => {
+                                let hb_msg = json!({
+                                    "topic": "phoenix",
+                                    "event": "heartbeat",
+                                    "payload": {},
+                                    "ref": ref_num.to_string()
+                                });
+                                ref_num += 1;
+                                if write.send(Message::Text(hb_msg.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            msg_opt = read.next() => {
+                                match msg_opt {
+                                    Some(Ok(Message::Text(txt))) => {
+                                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                                            if v.get("event").and_then(|e| e.as_str()) == Some("postgres_changes") {
+                                                if let Some(rec) = v.get("payload")
+                                                    .and_then(|p| p.get("data"))
+                                                    .and_then(|d| d.get("record"))
+                                                {
+                                                    if let Ok(env) = serde_json::from_value::<SupabaseSyncEnvelope>(rec.clone()) {
+                                                        if env.device_id != local_device_id {
+                                                            apply_realtime_remote_envelope(&app_rt, &runtime, env).await;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+
+                    {
+                        let mut s = runtime.state.lock().unwrap();
+                        s.realtime_connected = false;
+                    }
+                    runtime.persist_and_broadcast(&app_rt, false);
+                }
+                Err(_) => {
+                    let mut s = runtime.state.lock().unwrap();
+                    s.realtime_connected = false;
+                    drop(s);
+                    runtime.persist_and_broadcast(&app_rt, false);
+                }
+            }
+
+            tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(30);
+        }
+    });
+
+    // 3) Gist yedek modu için 45 sn ETag pull kontrolü (yalnızca Supabase kapalıyken)
     let app_pull = app.clone();
     tauri::async_runtime::spawn(async move {
         let runtime = app_pull.state::<AppRuntime>();
@@ -1085,14 +1490,22 @@ fn spawn_background_loops(app: AppHandle) {
         interval.tick().await;
         loop {
             interval.tick().await;
-            let has_token = {
+            let should_gist_pull = {
                 let s = runtime.state.lock().unwrap();
-                !s.sync_config.token.trim().is_empty() && !s.sync_config.gist_id.trim().is_empty()
+                !s.supabase_config.is_authenticated()
+                    && !s.sync_config.token.trim().is_empty()
+                    && !s.sync_config.gist_id.trim().is_empty()
             };
-            if has_token {
+            if should_gist_pull {
                 let _ = perform_sync_now(&app_pull, &runtime, true, true).await;
             }
         }
+    });
+
+    // 4) Uygulama ilk açılışında tek seferlik GitHub güncelleme kontrolü (arka planda periyodik kontrol YOK)
+    let app_upd = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = run_update_check_internal(&app_upd, false).await;
     });
 
     // 3) Gece yarısı gün devri, 2 aşamalı rutin bildirimleri ve odak bitiş kontrolü
@@ -1245,7 +1658,9 @@ pub fn run() {
         state: Arc::new(Mutex::new(initial)),
         state_path,
         sync_client: Arc::new(GitHubGistClient::new()),
+        supabase_client: Arc::new(SupabaseRestClient::new()),
         push_notify: Arc::new(Notify::new()),
+        realtime_wake: Arc::new(Notify::new()),
         sync_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
@@ -1260,6 +1675,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -1331,7 +1747,12 @@ pub fn run() {
                         let app_clone = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let rt = app_clone.state::<AppRuntime>();
-                            let _ = perform_sync_now(&app_clone, &rt, false, false).await;
+                            let use_sb = rt.state.lock().unwrap().supabase_config.is_authenticated();
+                            if use_sb {
+                                let _ = perform_supabase_sync(&app_clone, &rt, false).await;
+                            } else {
+                                let _ = perform_sync_now(&app_clone, &rt, false, false).await;
+                            }
                         });
                     }
                     "tray_autostart" => {
@@ -1430,6 +1851,10 @@ pub fn run() {
             set_popover_pinned,
             set_widget_options,
             open_popover_from_widget,
+            connect_supabase_and_sync,
+            sync_primary_now,
+            check_updates_now,
+            open_external_url,
             save_and_sync_now,
             export_backup_json,
             import_backup_json,

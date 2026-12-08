@@ -17,6 +17,7 @@ import {
   type TaskType,
   SKIP_REASON_LABELS,
   evaluateHabitStatus,
+  isNewerVersion,
   playSoftBell,
   scoreForLog,
   todayDateKey,
@@ -94,6 +95,10 @@ export const PopoverApp: React.FC = () => {
 
   // Performance & Settings local form states
   const [perfPeriod, setPerfPeriod] = useState<PerfPeriod>("WEEKLY");
+  const [sbUrlInput, setSbUrlInput] = useState("");
+  const [sbKeyInput, setSbKeyInput] = useState("");
+  const [sbEmailInput, setSbEmailInput] = useState("");
+  const [sbPassInput, setSbPassInput] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [gistIdInput, setGistIdInput] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
@@ -109,6 +114,9 @@ export const PopoverApp: React.FC = () => {
     invoke<DesktopLocalState>("get_state")
       .then((s) => {
         setState(s);
+        setSbUrlInput(s.supabaseConfig?.projectUrl ?? "");
+        setSbKeyInput(s.supabaseConfig?.publishableKey ?? "");
+        setSbEmailInput(s.supabaseConfig?.email ?? "");
         setTokenInput(s.syncConfig.token);
         setGistIdInput(s.syncConfig.gistId);
         setFocusMinInput(String(s.payload.preferences.focusPreferences.defaultFocusMinutes || 25));
@@ -307,6 +315,10 @@ export const PopoverApp: React.FC = () => {
     : 0;
   const fmtSec = (sec: number) => `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
 
+  const updateTag = state?.updateCache?.latestReleaseTag ?? "";
+  const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
+  const hasUpdate = isNewerVersion(updateTag, "0.9") && Boolean(updateUrl);
+
   return (
     <div data-theme={theme} className="popover-shell">
       {/* TOP BAR */}
@@ -451,6 +463,30 @@ export const PopoverApp: React.FC = () => {
       {/* MAIN CONTENT */}
       {screen === "HOME" && (
         <div className="scroll-body">
+          {hasUpdate && (
+            <div
+              className="tactile-card"
+              onClick={() => invoke("open_external_url", { url: updateUrl }).catch(() => {})}
+              style={{
+                borderColor: "var(--amber-edge)",
+                boxShadow: "0 3.5px 0 var(--amber-edge)",
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "8px 10px",
+                cursor: "pointer",
+              }}
+            >
+              <KokinaMascot mood="ROTTEN" size={28} />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 12, fontWeight: 800 }}>Güncelleme var, Kokina'nı güncelle</div>
+                <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                  Yeni sürüm: {updateTag} • GitHub'da aç
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Segmented Control */}
           <div style={{ display: "flex", gap: 8 }}>
             <button
@@ -939,7 +975,82 @@ export const PopoverApp: React.FC = () => {
           </div>
 
           <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ fontWeight: 700, fontSize: 13 }}>Cihaz Senkronizasyonu (Windows ↔ Android)</div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 700, fontSize: 13 }}>Anlık Sunucu (Supabase)</span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 800,
+                  padding: "2px 7px",
+                  borderRadius: 6,
+                  background: state?.realtimeConnected ? "var(--routines-fill)" : "var(--surface-var)",
+                  color: state?.realtimeConnected ? "var(--on-routines)" : "var(--on-muted)",
+                  border: `1.5px solid ${state?.realtimeConnected ? "var(--routines-edge)" : "var(--card-border)"}`,
+                }}
+              >
+                {state?.realtimeConnected ? "Canlı Bağlı" : "Çevrimdışı"}
+              </span>
+            </div>
+            <input
+              className="field"
+              placeholder="Project URL (https://proje.supabase.co)"
+              value={sbUrlInput}
+              onChange={(e) => setSbUrlInput(e.target.value)}
+            />
+            <input
+              className="field"
+              type="password"
+              placeholder="Publishable / Anon Key (sb_publishable_...)"
+              value={sbKeyInput}
+              onChange={(e) => setSbKeyInput(e.target.value)}
+            />
+            <input
+              className="field"
+              placeholder="E-posta"
+              value={sbEmailInput}
+              onChange={(e) => setSbEmailInput(e.target.value)}
+            />
+            <input
+              className="field"
+              type="password"
+              placeholder={state?.supabaseConfig?.userId ? "Oturum aktif (yeniden giriş için şifre)" : "Şifre"}
+              value={sbPassInput}
+              onChange={(e) => setSbPassInput(e.target.value)}
+            />
+            <button
+              className="tactile-btn amber"
+              disabled={syncBusy}
+              onClick={async () => {
+                setSyncBusy(true);
+                try {
+                  const msg = sbPassInput.trim()
+                    ? await invoke<string>("connect_supabase_and_sync", {
+                        projectUrl: sbUrlInput,
+                        publishableKey: sbKeyInput,
+                        email: sbEmailInput,
+                        password: sbPassInput,
+                      })
+                    : await invoke<string>("sync_primary_now");
+                  setSbPassInput("");
+                  showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                } catch (err) {
+                  showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                } finally {
+                  setSyncBusy(false);
+                }
+              }}
+            >
+              {syncBusy ? "Eşitleniyor..." : "Bağlan & Eşitle"}
+            </button>
+            {state?.supabaseConfig?.lastSyncStatus && (
+              <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                {state.supabaseConfig.lastSyncStatus}
+              </div>
+            )}
+          </div>
+
+          <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontWeight: 700, fontSize: 13 }}>Yedek Senkronizasyon (GitHub Gist)</div>
             <input
               className="field"
               type="password"
@@ -1028,8 +1139,26 @@ export const PopoverApp: React.FC = () => {
             </div>
           </div>
 
+          <button
+            className="tactile-btn"
+            disabled={syncBusy}
+            onClick={async () => {
+              setSyncBusy(true);
+              try {
+                const msg = await invoke<string>("check_updates_now", { force: true });
+                showIsland(msg, "CALM", "var(--amber-edge)", 3500);
+              } catch (err) {
+                showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+              } finally {
+                setSyncBusy(false);
+              }
+            }}
+          >
+            Güncellemeleri Kontrol Et
+          </button>
+
           <div style={{ fontSize: 11, color: "var(--on-muted)", textAlign: "center" }}>
-            Kokina Windows v0.8 • Offline-first
+            Kokina Windows v0.9 • Offline-first
           </div>
         </div>
       )}

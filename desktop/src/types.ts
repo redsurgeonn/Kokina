@@ -5,7 +5,7 @@ export type ThemeMode = "DARK" | "LIGHT";
 export type HabitTrackingMode = "AUTO" | "ALWAYS_ASK" | "OFF";
 export type FocusPhase = "FOCUS" | "BREAK";
 export type WidgetLayerMode = "DESKTOP_PINNED" | "ALWAYS_ON_TOP";
-export type KokinaMood = "CALM" | "PROUD" | "FOCUSED" | "SLEEPY" | "EMPATHETIC";
+export type KokinaMood = "CALM" | "PROUD" | "FOCUSED" | "SLEEPY" | "EMPATHETIC" | "ROTTEN";
 
 export interface TaskDto {
   id: number;
@@ -114,14 +114,59 @@ export interface WidgetWindowConfig {
   layerMode: WidgetLayerMode;
 }
 
+export interface SupabaseConfig {
+  projectUrl: string;
+  publishableKey: string;
+  email: string;
+  accessToken: string;
+  refreshToken: string;
+  accessTokenExpiresAtMillis: number;
+  userId: string;
+  deviceId: string;
+  lastSyncedAtMillis: number;
+  lastSyncStatus: string;
+}
+
+export interface UpdateCacheState {
+  lastUpdateCheckMillis: number;
+  latestReleaseTag: string;
+  latestReleaseUrl: string;
+  lastNotifiedReleaseTag: string;
+  releaseEtag: string;
+}
+
 export interface DesktopLocalState {
   payload: KokinaSyncPayload;
   lastActiveDateKey?: string | null;
   syncConfig: SyncConfig;
+  supabaseConfig: SupabaseConfig;
+  realtimeConnected: boolean;
+  updateCache: UpdateCacheState;
   activeFocusSession?: ActiveFocusSession | null;
   popoverPinned: boolean;
   widgetTasks: WidgetWindowConfig;
   widgetRoutines: WidgetWindowConfig;
+}
+
+export function isNewerVersion(candidateTag: string, currentVersion = "0.9"): boolean {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split("-")[0]
+      .split("+")[0]
+      .split(".")
+      .map((p) => parseInt(p.replace(/\D/g, ""), 10) || 0);
+  if (!candidateTag.trim()) return false;
+  const a = parse(candidateTag);
+  const b = parse(currentVersion);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const va = a[i] ?? 0;
+    const vb = b[i] ?? 0;
+    if (va !== vb) return va > vb;
+  }
+  return false;
 }
 
 export interface ActionFeedbackResponse {

@@ -305,7 +305,7 @@ fn default_schema_version() -> i32 {
     1
 }
 fn default_app_version() -> String {
-    "0.8".to_string()
+    "0.9".to_string()
 }
 
 impl Default for KokinaSyncPayload {
@@ -313,7 +313,7 @@ impl Default for KokinaSyncPayload {
         Self {
             schema_version: 1,
             exported_at_epoch_ms: 0,
-            app_version_name: "0.8".to_string(),
+            app_version_name: "0.9".to_string(),
             tasks: Vec::new(),
             task_logs: Vec::new(),
             preferences: KokinaSyncPreferencesDto::default(),
@@ -380,6 +380,63 @@ impl Default for WidgetWindowConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupabaseConfig {
+    #[serde(default)]
+    pub project_url: String,
+    #[serde(default)]
+    pub publishable_key: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default)]
+    pub access_token_expires_at_millis: i64,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub last_synced_at_millis: i64,
+    #[serde(default)]
+    pub last_sync_status: String,
+}
+
+impl SupabaseConfig {
+    pub fn is_authenticated(&self) -> bool {
+        !self.project_url.trim().is_empty()
+            && !self.publishable_key.trim().is_empty()
+            && !self.user_id.trim().is_empty()
+            && (!self.access_token.trim().is_empty() || !self.refresh_token.trim().is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupabaseSyncEnvelope {
+    pub user_id: String,
+    pub payload: KokinaSyncPayload,
+    pub updated_at: String,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCacheState {
+    #[serde(default)]
+    pub last_update_check_millis: i64,
+    #[serde(default)]
+    pub latest_release_tag: String,
+    #[serde(default)]
+    pub latest_release_url: String,
+    #[serde(default)]
+    pub last_notified_release_tag: String,
+    #[serde(default)]
+    pub release_etag: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopLocalState {
@@ -389,6 +446,12 @@ pub struct DesktopLocalState {
     pub last_active_date_key: Option<String>,
     #[serde(default)]
     pub sync_config: SyncConfig,
+    #[serde(default)]
+    pub supabase_config: SupabaseConfig,
+    #[serde(default)]
+    pub realtime_connected: bool,
+    #[serde(default)]
+    pub update_cache: UpdateCacheState,
     #[serde(default)]
     pub active_focus_session: Option<ActiveFocusSession>,
     #[serde(default)]
@@ -408,6 +471,9 @@ impl Default for DesktopLocalState {
             payload: KokinaSyncPayload::default(),
             last_active_date_key: None,
             sync_config: SyncConfig::default(),
+            supabase_config: SupabaseConfig::default(),
+            realtime_connected: false,
+            update_cache: UpdateCacheState::default(),
             active_focus_session: None,
             popover_pinned: false,
             widget_tasks: WidgetWindowConfig::default(),

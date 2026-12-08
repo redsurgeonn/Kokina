@@ -79,6 +79,10 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
   const dx = r * Math.cos(baseAngle + orbitRad);
   const dy = r * Math.sin(baseAngle + orbitRad);
 
+  const isRotten = mood === "ROTTEN";
+  const berryColor = isRotten ? "#7A3535" : "#DC2626";
+  const leafColor = isRotten ? "#6E683B" : "#2EB872";
+
   const mouthPath =
     mood === "FOCUSED"
       ? "M 46 57.5 L 54 57.5"
@@ -86,6 +90,8 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       ? "M 45.5 57.5 Q 50 59.8 54.5 57.5"
       : mood === "PROUD"
       ? "M 44 55.5 Q 50 62.5 56 55.5"
+      : mood === "ROTTEN"
+      ? "M 43.5 61.5 C 46.5 56.5 53.5 56.5 56.5 61.5"
       : "M 45 56.5 Q 50 61.5 55 56.5";
 
   return (
@@ -96,21 +102,31 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
       onClick={onClick}
       style={{ cursor: onClick ? "pointer" : "default", flexShrink: 0 }}
     >
-      {/* Kısa düz zümrüt sap */}
-      <line x1="50" y1="74" x2="50" y2="87" stroke="#2EB872" strokeWidth="5.6" strokeLinecap="round" />
+      {/* Kısa düz sap */}
+      <line x1="50" y1="74" x2="50" y2="87" stroke={leafColor} strokeWidth="5.6" strokeLinecap="round" />
 
-      {/* Simetrik papyon dikenli Kokina yaprakları (damarsız, kontursuz) */}
+      {/* Simetrik papyon dikenli Kokina yaprakları (ROTTEN modunda ~14° aşağı sarkık) */}
       <polygon
-        fill="#2EB872"
+        fill={leafColor}
+        transform={isRotten ? "rotate(-14 50 84)" : undefined}
         points="50,82.5 40,75.5 36,79.5 27,76.5 25,81 16,84 25,87 27,91.5 36,88.5 40,92.5 50,85.5"
       />
       <polygon
-        fill="#2EB872"
+        fill={leafColor}
+        transform={isRotten ? "rotate(14 50 84)" : undefined}
         points="50,82.5 60,75.5 64,79.5 73,76.5 75,81 84,84 75,87 73,91.5 64,88.5 60,92.5 50,85.5"
       />
 
-      {/* Dış kontursuz tam yuvarlak mat kırmızı meyve */}
-      <circle cx="50" cy="42" r="34" fill="#DC2626" />
+      {/* Dış kontursuz tam yuvarlak meyve */}
+      <circle cx="50" cy="42" r="34" fill={berryColor} />
+
+      {/* Çürümüş Kokina: 2 ufak düz koyu leke (#4F2020) */}
+      {isRotten && (
+        <>
+          <circle cx="29" cy="57" r="4.6" fill="#4F2020" />
+          <circle cx="68" cy="23" r="3.4" fill="#4F2020" />
+        </>
+      )}
 
       {/* İki büyük göz (tamamen kırmızı dairenin içinde) */}
       {[37, 63].map((cx, idx) => (
@@ -132,6 +148,25 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = ({
               <path
                 d={`M ${cx - 8.4} 40 A 8.4 8.4 0 0 1 ${cx + 8.4} 40 Z`}
                 fill="#14181C"
+              />
+            </>
+          ) : mood === "ROTTEN" ? (
+            <>
+              <circle cx={cx + (idx === 0 ? -1.2 : 1.4)} cy="42.4" r="3.1" fill="#14181C" />
+              <path
+                d={`M ${cx - 8.4} 41 A 8.4 8.4 0 0 1 ${cx + 8.4} 41 Z`}
+                fill={berryColor}
+                transform={`rotate(${idx === 0 ? -10 : 10} ${cx} 40)`}
+              />
+              <line
+                x1={cx - 8.2}
+                y1="41"
+                x2={cx + 8.2}
+                y2="41"
+                stroke="#14181C"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                transform={`rotate(${idx === 0 ? -10 : 10} ${cx} 40)`}
               />
             </>
           ) : (

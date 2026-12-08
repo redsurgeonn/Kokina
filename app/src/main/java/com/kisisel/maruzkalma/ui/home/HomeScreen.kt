@@ -17,24 +17,30 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,39 +62,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.R
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.launch
+import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.domain.model.LogStatus
+import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileFab
-import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
 import com.kisisel.maruzkalma.ui.home.components.CompleteDialog
-import com.kisisel.maruzkalma.ui.home.components.FocusModeSheet
-import com.kisisel.maruzkalma.ui.home.components.FocusTimerDialog
 import com.kisisel.maruzkalma.ui.home.components.KokinaIsland
+import com.kisisel.maruzkalma.ui.home.components.OdakTabContent
 import com.kisisel.maruzkalma.ui.home.components.SkipDialog
-import com.kisisel.maruzkalma.ui.home.components.StartExposureSheet
 import com.kisisel.maruzkalma.ui.home.components.TaskCard
 import com.kisisel.maruzkalma.ui.home.components.TaskEditorSheet
 import com.kisisel.maruzkalma.ui.home.components.WeeklyFocusCard
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
+import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,6 +113,12 @@ fun HomeScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { HomeTab.entries.size })
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(pagerState.currentPage) {
+        viewModel.selectTab(HomeTab.entries[pagerState.currentPage])
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val message = state.snackbarMessage ?: return@LaunchedEffect
@@ -112,12 +127,11 @@ fun HomeScreen(
     }
 
     val activeFocus = state.activeFocusSession
-    val minimizedFocus = activeFocus?.takeIf { it.isMinimized }
+    val minimizedFocus = activeFocus?.takeIf { pagerState.currentPage != 2 }
 
-    // --- VSYNC senkron göz yörüngesi & Predictive Back ilerlemesi (draw/layer aşamasında okunur) ---
+    // --- VSYNC senkron göz yörüngesi & Predictive Back ilerlemesi ---
     val eyeOrbitAnim = remember { Animatable(0f) }
     val backProgressAnim = remember { Animatable(0f) }
-    val animScope = rememberCoroutineScope()
     var frogCheer by remember { mutableStateOf(false) }
 
     LaunchedEffect(frogCheer) {
@@ -127,7 +141,6 @@ fun HomeScreen(
         }
     }
 
-    // Ana ekrana alma (home gesture): HyperOS/iOS ~280 ms küçülme geçişine senkron tek tur dönüş
     LaunchedEffect(userLeaveEvents) {
         userLeaveEvents.collect {
             eyeOrbitAnim.snapTo(0f)
@@ -139,15 +152,13 @@ fun HomeScreen(
         }
     }
 
-    // Uygulamaya dönüldüğünde temiz başlangıç konumu
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        animScope.launch {
+        coroutineScope.launch {
             eyeOrbitAnim.snapTo(0f)
             backProgressAnim.snapTo(0f)
         }
     }
 
-    // Predictive Back: parmakla birebir küçülme + göz dönüşü
     PredictiveBackHandler(enabled = true) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
@@ -159,23 +170,22 @@ fun HomeScreen(
             eyeOrbitAnim.snapTo(360f)
             (context as? Activity)?.finish()
         } catch (e: CancellationException) {
-            animScope.launch {
+            coroutineScope.launch {
                 launch {
-                    backProgressAnim.animateTo(
-                        0f,
-                        spring(stiffness = Spring.StiffnessMediumLow)
-                    )
+                    backProgressAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                 }
                 launch {
-                    eyeOrbitAnim.animateTo(
-                        0f,
-                        spring(stiffness = Spring.StiffnessMediumLow)
-                    )
+                    eyeOrbitAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                 }
             }
             throw e
         }
     }
+
+    // Sürekli sekme konumu (0f = Görevler, 1f = Rutinler, 2f = Odak)
+    val pagePosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+    // Odak sekmesine (2) kayarken FAB akıcı ölçekle gizlenir
+    val fabScale = (1f - (pagePosition - 1f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
@@ -205,44 +215,46 @@ fun HomeScreen(
                                     else -> KokinaMood.CALM
                                 },
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(30.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) { frogCheer = true },
-                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value }
+                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
+                                swipeProgress = pagerState.currentPageOffsetFraction,
+                                activeTabIndex = pagerState.currentPage
                             )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Kokina",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = tactile.onSurface
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(tactile.surfaceVariant)
-                                    .border(1.dp, semantic.amberEdge, RoundedCornerShape(8.dp))
-                                    .clickable(onClick = onNavigateToPerformance)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Bolt,
-                                    contentDescription = "Günlük Puan",
-                                    tint = semantic.amberFill,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "${state.todayScore} / ${state.dailyScoreTarget}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "Kokina",
+                                    style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = tactile.onSurface
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(tactile.surfaceVariant)
+                                        .border(1.dp, semantic.amberEdge, RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onNavigateToPerformance)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Bolt,
+                                        contentDescription = "Günlük Puan",
+                                        tint = semantic.amberFill,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "${state.todayScore} / ${state.dailyScoreTarget}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tactile.onSurface
+                                    )
+                                }
                             }
-                        }
                         }
                     },
                     actions = {
@@ -292,14 +304,6 @@ fun HomeScreen(
                             }
                         }
 
-                        IconButton(onClick = viewModel::openStandaloneFocusMode) {
-                            Icon(
-                                imageVector = Icons.Outlined.Timer,
-                                contentDescription = "Odak Modu",
-                                tint = semantic.amberFill
-                            )
-                        }
-
                         IconButton(onClick = onNavigateToPerformance) {
                             Icon(
                                 imageVector = Icons.Outlined.BarChart,
@@ -322,181 +326,148 @@ fun HomeScreen(
                 )
             },
             floatingActionButton = {
-                TactileFab(onClick = viewModel::openCreateTaskEditor) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Yeni ekle",
-                        tint = semantic.onAmber
-                    )
+                if (fabScale > 0.04f) {
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = fabScale
+                            scaleY = fabScale
+                            alpha = fabScale
+                        }
+                    ) {
+                        TactileFab(
+                            onClick = {
+                                val defaultType = if (pagerState.currentPage == 1) {
+                                    TaskType.DAILY_ROUTINE
+                                } else {
+                                    TaskType.ONE_TIME
+                                }
+                                viewModel.openCreateTaskEditor(defaultType)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "Yeni ekle",
+                                tint = semantic.onAmber
+                            )
+                        }
+                    }
                 }
             },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
         ) { innerPadding ->
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 8.dp,
-                    bottom = 96.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(innerPadding)
             ) {
-                if (state.availableUpdateTag != null && state.availableUpdateUrl != null) {
-                    item(key = "rotten_update_badge") {
-                        TactileCard(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.availableUpdateUrl))
-                                runCatching { context.startActivity(intent) }
-                            },
-                            borderColor = semantic.amberEdge,
-                            edgeColor = semantic.amberEdge,
-                            cornerRadius = 14.dp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                KokinaMascot(
-                                    mood = KokinaMood.ROTTEN,
-                                    modifier = Modifier.size(28.dp)
+                // 3 Sekmeli Akıcı Dokunsal Sekme Çubuğu
+                FluidThreeTabBar(
+                    pagePosition = pagePosition,
+                    onSelectPage = { target ->
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(
+                                page = target,
+                                animationSpec = spring(
+                                    dampingRatio = 0.85f,
+                                    stiffness = Spring.StiffnessMediumLow
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Güncelleme var, Kokina'nı güncelle",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tactile.onSurface
-                                    )
-                                    Text(
-                                        text = "Yeni sürüm: ${state.availableUpdateTag} · GitHub'da aç",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = tactile.onSurfaceVariant
-                                    )
-                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+
+                val onStartTaskToOdak: (TaskEntity) -> Unit = { task ->
+                    viewModel.selectFocusTask(task)
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage(
+                            page = 2,
+                            animationSpec = spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        snapAnimationSpec = spring(
+                            dampingRatio = 0.86f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { page ->
+                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                        .absoluteValue
+                        .coerceIn(0f, 1f)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val depthScale = lerp(1f, 0.96f, pageOffset)
+                                scaleX = depthScale
+                                scaleY = depthScale
+                                alpha = lerp(1f, 0.65f, pageOffset)
                             }
+                    ) {
+                        when (page) {
+                            0 -> TaskListPage(
+                                tab = HomeTab.TASKS,
+                                state = state,
+                                pendingTasks = state.pendingOneTimeTasks,
+                                handledTasks = state.handledOneTimeTasks,
+                                hiddenHeavyCount = state.hiddenHeavyOneTimeCount,
+                                showWeeklyFocus = state.weeklyFocusTask?.type == TaskType.ONE_TIME,
+                                showUpdateBadge = true,
+                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
+                                onStartClick = onStartTaskToOdak,
+                                onCompleteClick = viewModel::openDirectComplete,
+                                onSkipClick = viewModel::openSkipFlow,
+                                onEditClick = viewModel::openEditTaskEditor
+                            )
+
+                            1 -> TaskListPage(
+                                tab = HomeTab.ROUTINES,
+                                state = state,
+                                pendingTasks = state.pendingRoutineTasks,
+                                handledTasks = state.handledRoutineTasks,
+                                hiddenHeavyCount = state.hiddenHeavyRoutineCount,
+                                showWeeklyFocus = state.weeklyFocusTask?.type == TaskType.DAILY_ROUTINE,
+                                showUpdateBadge = false,
+                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
+                                onStartClick = onStartTaskToOdak,
+                                onCompleteClick = viewModel::openDirectComplete,
+                                onSkipClick = viewModel::openSkipFlow,
+                                onEditClick = viewModel::openEditTaskEditor
+                            )
+
+                            else -> OdakTabContent(
+                                selectedFocusTask = state.selectedFocusTask,
+                                activeSession = state.activeFocusSession,
+                                focusPreferences = state.focusPreferences,
+                                onClearLinkedTask = { viewModel.selectFocusTask(null) },
+                                onUpdatePreferences = viewModel::updateFocusPreferences,
+                                onStartFocus = { fm, bm, cy ->
+                                    viewModel.startFocusFromOdakTab(context, fm, bm, cy)
+                                },
+                                onTogglePause = { viewModel.toggleTimerPause(context) },
+                                onStopFocus = { viewModel.stopTimer(context) },
+                                onCompleteLinkedTask = { session ->
+                                    viewModel.finishTimerToComplete(context, session)
+                                },
+                                onAdvancePhase = { viewModel.advanceFocusPhase(context) }
+                            )
                         }
-                    }
-                }
-
-                item(key = "home_tabs") {
-                    TactileSegmentedControl(
-                        options = HomeTab.entries,
-                        selected = state.selectedTab,
-                        onSelect = viewModel::selectTab,
-                        labelProvider = { it.labelTr },
-                        activeFillProvider = { tab ->
-                            if (tab == HomeTab.TASKS) semantic.tasksFill else semantic.routinesFill
-                        },
-                        activeEdgeProvider = { tab ->
-                            if (tab == HomeTab.TASKS) semantic.tasksEdge else semantic.routinesEdge
-                        },
-                        onActiveProvider = { tab ->
-                            if (tab == HomeTab.TASKS) semantic.onTasks else semantic.onRoutines
-                        }
-                    )
-                }
-
-                if (state.isOffDayMode) {
-                    item(key = "off_day_banner") {
-                        TactileCard(
-                            containerColor = semantic.offDay,
-                            borderColor = semantic.offDayEdge,
-                            edgeColor = semantic.offDayEdge,
-                            cornerRadius = 14.dp,
-                            contentPadding = PaddingValues(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_off_day_sleep),
-                                    contentDescription = null,
-                                    tint = semantic.onOffDay,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Düşük enerji modu açık · Yalnızca hafif Off-Day adımları gösteriliyor" +
-                                        if (state.hiddenHeavyTaskCount > 0) {
-                                            " (${state.hiddenHeavyTaskCount} ağır adım gizli)."
-                                        } else {
-                                            "."
-                                        },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = semantic.onOffDay
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val focusTask = state.weeklyFocusTask
-                if (focusTask != null) {
-                    item(key = "weekly_focus_${focusTask.id}") {
-                        WeeklyFocusCard(
-                            task = focusTask,
-                            todayLog = state.weeklyFocusTodayLog,
-                            recentPreScores = state.weeklyFocusRecentPreScores,
-                            onStartClick = { viewModel.openStartFlow(focusTask) },
-                            onCompleteClick = { viewModel.openDirectComplete(focusTask) },
-                            onSkipClick = { viewModel.openSkipFlow(focusTask) },
-                            onEditClick = { viewModel.openEditTaskEditor(focusTask) },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
-                if (state.pendingTasks.isEmpty() && focusTask == null) {
-                    item(key = "empty_state") {
-                        EmptyBoardState(
-                            eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
-                            tab = state.selectedTab,
-                            isOffDayMode = state.isOffDayMode,
-                            hasHandledToday = state.todayHandledTasks.isNotEmpty()
-                        )
-                    }
-                } else if (state.pendingTasks.isNotEmpty()) {
-                    items(
-                        items = state.pendingTasks,
-                        key = { "task_${it.id}" }
-                    ) { task ->
-                        TaskCard(
-                            task = task,
-                            onStartClick = { viewModel.openStartFlow(task) },
-                            onCompleteClick = { viewModel.openDirectComplete(task) },
-                            onSkipClick = { viewModel.openSkipFlow(task) },
-                            onEditClick = { viewModel.openEditTaskEditor(task) },
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
-                if (state.todayHandledTasks.isNotEmpty()) {
-                    item(key = "handled_header") {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Bugün Kaydedilenler",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = tactile.onSurfaceVariant
-                        )
-                    }
-
-                    items(
-                        items = state.todayHandledTasks,
-                        key = { "handled_${it.task.id}" }
-                    ) { item ->
-                        HandledTaskRow(
-                            item = item,
-                            modifier = Modifier.animateItem()
-                        )
                     }
                 }
             }
@@ -505,52 +476,14 @@ fun HomeScreen(
         KokinaIsland(
             minimizedFocusSession = minimizedFocus,
             banner = state.islandBanner,
-            onExpandTimer = viewModel::expandTimer,
+            onExpandTimer = {
+                coroutineScope.launch { pagerState.animateScrollToPage(2) }
+            },
             onCompleteFromTimer = {
                 minimizedFocus?.let { viewModel.finishTimerToComplete(context, it) }
             },
             onEnableOffDayFromSkip = { viewModel.toggleOffDayMode(true) },
             modifier = Modifier.align(Alignment.TopCenter)
-        )
-    }
-
-    state.startFlow?.let { flow ->
-        StartExposureSheet(
-            task = flow.task,
-            onDismiss = viewModel::dismissStartFlow,
-            onStartTimer = { preScore, minutes ->
-                viewModel.startTimerFromSheet(context, flow.task, preScore, minutes)
-            },
-            onOpenCustomFocus = { preScore ->
-                viewModel.openCustomFocusFromStartSheet(flow.task, preScore)
-            },
-            onContinueWithoutTimer = { preScore ->
-                viewModel.proceedWithoutTimerFromSheet(flow.task, preScore)
-            }
-        )
-    }
-
-    state.focusModeFlow?.let { flow ->
-        FocusModeSheet(
-            linkedTask = flow.linkedTask,
-            preTensionScore = flow.preTensionScore,
-            focusPreferences = state.focusPreferences,
-            onDismiss = viewModel::dismissFocusModeSheet,
-            onUpdatePreferences = viewModel::updateFocusPreferences,
-            onStartFocus = { focusMin, breakMin, cycles ->
-                viewModel.startFocusFromSheet(context, flow, focusMin, breakMin, cycles)
-            }
-        )
-    }
-
-    activeFocus?.takeIf { !it.isMinimized }?.let { session ->
-        FocusTimerDialog(
-            session = session,
-            onTogglePause = { viewModel.toggleTimerPause(context) },
-            onMinimize = viewModel::minimizeTimer,
-            onStop = { viewModel.stopTimer(context) },
-            onCompleteClick = { viewModel.finishTimerToComplete(context, session) },
-            onSkipClick = { viewModel.finishTimerToSkip(context, session) }
         )
     }
 
@@ -604,6 +537,260 @@ fun HomeScreen(
             },
             onArchive = viewModel::archiveTask
         )
+    }
+}
+
+@Composable
+private fun FluidThreeTabBar(
+    pagePosition: Float,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+    val containerShape = RoundedCornerShape(16.dp)
+    val pillShape = RoundedCornerShape(12.dp)
+
+    val pillFill = if (pagePosition <= 1f) {
+        lerp(semantic.tasksFill, semantic.routinesFill, pagePosition)
+    } else {
+        lerp(semantic.routinesFill, semantic.amberFill, pagePosition - 1f)
+    }
+    val pillEdge = if (pagePosition <= 1f) {
+        lerp(semantic.tasksEdge, semantic.routinesEdge, pagePosition)
+    } else {
+        lerp(semantic.routinesEdge, semantic.amberEdge, pagePosition - 1f)
+    }
+    val pillOnColor = if (pagePosition <= 1f) {
+        lerp(semantic.onTasks, semantic.onRoutines, pagePosition)
+    } else {
+        lerp(semantic.onRoutines, semantic.onAmber, pagePosition - 1f)
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(48.dp)
+            .clip(containerShape)
+            .background(tactile.surfaceVariant)
+            .border(1.5.dp, tactile.cardBorder, containerShape)
+            .padding(4.dp)
+    ) {
+        val segmentWidth = maxWidth / 3f
+
+        // Kayan 3D dokunsal kapsül
+        Box(
+            modifier = Modifier
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .offset {
+                    IntOffset(
+                        x = (pagePosition * segmentWidth.toPx()).roundToInt(),
+                        y = 0
+                    )
+                }
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(top = 3.5.dp)
+                    .clip(pillShape)
+                    .background(pillEdge)
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(bottom = 3.5.dp)
+                    .clip(pillShape)
+                    .background(pillFill)
+                    .border(1.5.dp, pillEdge, pillShape)
+            )
+        }
+
+        // 3 Sekme Etiketi
+        Row(modifier = Modifier.fillMaxSize()) {
+            HomeTab.entries.forEachIndexed { index, tab ->
+                val proximity = (1f - (pagePosition - index).absoluteValue).coerceIn(0f, 1f)
+                val labelColor = lerp(tactile.onSurfaceVariant, pillOnColor, proximity)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelectPage(index) }
+                        .padding(bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.labelTr,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (proximity > 0.5f) FontWeight.Bold else FontWeight.SemiBold,
+                        color = labelColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskListPage(
+    tab: HomeTab,
+    state: HomeUiState,
+    pendingTasks: List<TaskEntity>,
+    handledTasks: List<TodayHandledTask>,
+    hiddenHeavyCount: Int,
+    showWeeklyFocus: Boolean,
+    showUpdateBadge: Boolean,
+    eyeOrbitDegreesProvider: () -> Float,
+    onStartClick: (TaskEntity) -> Unit,
+    onCompleteClick: (TaskEntity) -> Unit,
+    onSkipClick: (TaskEntity) -> Unit,
+    onEditClick: (TaskEntity) -> Unit
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+    val context = LocalContext.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (showUpdateBadge && state.availableUpdateTag != null && state.availableUpdateUrl != null) {
+            item(key = "rotten_update_badge") {
+                TactileCard(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.availableUpdateUrl))
+                        runCatching { context.startActivity(intent) }
+                    },
+                    borderColor = semantic.amberEdge,
+                    edgeColor = semantic.amberEdge,
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KokinaMascot(
+                            mood = KokinaMood.ROTTEN,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Güncelleme var, Kokina'nı güncelle",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tactile.onSurface
+                            )
+                            Text(
+                                text = "Yeni sürüm: ${state.availableUpdateTag} · GitHub'da aç",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tactile.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.isOffDayMode) {
+            item(key = "off_day_banner_${tab.name}") {
+                TactileCard(
+                    containerColor = semantic.offDay,
+                    borderColor = semantic.offDayEdge,
+                    edgeColor = semantic.offDayEdge,
+                    cornerRadius = 14.dp,
+                    contentPadding = PaddingValues(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_off_day_sleep),
+                            contentDescription = null,
+                            tint = semantic.onOffDay,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Düşük enerji modu açık · Yalnızca hafif Off-Day adımları gösteriliyor" +
+                                if (hiddenHeavyCount > 0) " ($hiddenHeavyCount ağır adım gizli)." else ".",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = semantic.onOffDay
+                        )
+                    }
+                }
+            }
+        }
+
+        val focusTask = state.weeklyFocusTask?.takeIf { showWeeklyFocus }
+        if (focusTask != null) {
+            item(key = "weekly_focus_${focusTask.id}") {
+                WeeklyFocusCard(
+                    task = focusTask,
+                    todayLog = state.weeklyFocusTodayLog,
+                    recentPreScores = state.weeklyFocusRecentPreScores,
+                    onStartClick = { onStartClick(focusTask) },
+                    onCompleteClick = { onCompleteClick(focusTask) },
+                    onSkipClick = { onSkipClick(focusTask) },
+                    onEditClick = { onEditClick(focusTask) },
+                    modifier = Modifier.animateItem()
+                )
+            }
+        }
+
+        if (pendingTasks.isEmpty() && focusTask == null) {
+            item(key = "empty_state_${tab.name}") {
+                EmptyBoardState(
+                    eyeOrbitDegreesProvider = eyeOrbitDegreesProvider,
+                    tab = tab,
+                    isOffDayMode = state.isOffDayMode,
+                    hasHandledToday = handledTasks.isNotEmpty()
+                )
+            }
+        } else if (pendingTasks.isNotEmpty()) {
+            items(
+                items = pendingTasks,
+                key = { "task_${it.id}" }
+            ) { task ->
+                TaskCard(
+                    task = task,
+                    onStartClick = { onStartClick(task) },
+                    onCompleteClick = { onCompleteClick(task) },
+                    onSkipClick = { onSkipClick(task) },
+                    onEditClick = { onEditClick(task) },
+                    modifier = Modifier.animateItem()
+                )
+            }
+        }
+
+        if (handledTasks.isNotEmpty()) {
+            item(key = "handled_header_${tab.name}") {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Bugün Kaydedilenler",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tactile.onSurfaceVariant
+                )
+            }
+
+            items(
+                items = handledTasks,
+                key = { "handled_${it.task.id}" }
+            ) { item ->
+                HandledTaskRow(
+                    item = item,
+                    modifier = Modifier.animateItem()
+                )
+            }
+        }
     }
 }
 

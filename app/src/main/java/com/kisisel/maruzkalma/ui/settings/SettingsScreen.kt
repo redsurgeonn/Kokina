@@ -35,7 +35,10 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -343,258 +346,163 @@ fun SettingsScreen(
             }
 
             item(key = "supabase_sync_section") {
-                var sbUrl by remember(state.supabaseConfig.projectUrl) {
-                    mutableStateOf(state.supabaseConfig.projectUrl)
-                }
-                var sbKey by remember(state.supabaseConfig.publishableKey) {
-                    mutableStateOf(state.supabaseConfig.publishableKey)
-                }
                 var sbEmail by remember(state.supabaseConfig.email) {
                     mutableStateOf(state.supabaseConfig.email)
                 }
                 var sbPassword by remember { mutableStateOf("") }
+                var passwordVisible by remember { mutableStateOf(false) }
 
                 SettingsSectionCard(
-                    title = "Anlık Sunucu (Supabase)",
-                    subtitle = "Birincil anlık senkronizasyon. Ön plandayken WebSocket ile cihazlar arası anlık eşitler, arka planda sıfır soket tutar."
+                    title = "Hesap ve Senkronizasyon",
+                    subtitle = "Verilerin hesabınla cihazlar arasında anlık eşitlenir."
                 ) {
-                    val statusBadgeShape = RoundedCornerShape(8.dp)
-                    val isConnected = state.realtimeState == com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState.CONNECTED
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Bağlantı durumu",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = tactile.onSurfaceVariant
+                    if (!state.supabaseConfig.isAuthenticated) {
+                        OutlinedTextField(
+                            value = sbEmail,
+                            onValueChange = { sbEmail = it },
+                            label = { Text("E-posta") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(statusBadgeShape)
-                                .background(if (isConnected) semantic.routinesFill else tactile.surfaceVariant)
-                                .border(
-                                    1.5.dp,
-                                    if (isConnected) semantic.routinesEdge else tactile.cardBorder,
-                                    statusBadgeShape
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+
+                        OutlinedTextField(
+                            value = sbPassword,
+                            onValueChange = { sbPassword = it },
+                            label = { Text("Şifre") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = if (passwordVisible) "Şifreyi gizle" else "Şifreyi göster",
+                                        tint = tactile.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        TactileButton(
+                            onClick = {
+                                viewModel.signInSupabase(sbEmail, sbPassword)
+                                sbPassword = ""
+                            },
+                            enabled = !state.isBusy && sbEmail.isNotBlank() && sbPassword.isNotBlank(),
+                            variant = TactileButtonVariant.ACCENT,
+                            accentFillOverride = semantic.amberFill,
+                            accentEdgeOverride = semantic.amberEdge,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = state.realtimeState.labelTr,
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Giriş Yap",
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isConnected) semantic.onRoutines else tactile.onSurfaceVariant
+                                color = semantic.onAmber
                             )
                         }
-                    }
+                    } else {
+                        val statusBadgeShape = RoundedCornerShape(8.dp)
+                        val isConnected = state.realtimeState == com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState.CONNECTED
 
-                    OutlinedTextField(
-                        value = sbUrl,
-                        onValueChange = { sbUrl = it },
-                        label = { Text("Project URL") },
-                        placeholder = { Text("https://proje.supabase.co") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = sbKey,
-                        onValueChange = { sbKey = it },
-                        label = { Text("Publishable / Anon Key") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = sbEmail,
-                        onValueChange = { sbEmail = it },
-                        label = { Text("E-posta") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = sbPassword,
-                        onValueChange = { sbPassword = it },
-                        label = { Text("Şifre") },
-                        placeholder = {
-                            Text(
-                                if (state.supabaseConfig.isAuthenticated) "Oturum aktif (yeniden giriş için gir)" else "Şifrenizi girin"
-                            )
-                        },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    TactileButton(
-                        onClick = {
-                            if (sbPassword.isNotBlank()) {
-                                viewModel.connectSupabaseAndSync(sbUrl, sbKey, sbEmail, sbPassword)
-                                sbPassword = ""
-                            } else if (state.supabaseConfig.isAuthenticated) {
-                                viewModel.syncSupabaseNow()
-                            } else {
-                                viewModel.showMessage("Giriş için şifre girin.")
-                            }
-                        },
-                        enabled = !state.isBusy,
-                        variant = TactileButtonVariant.ACCENT,
-                        accentFillOverride = semantic.amberFill,
-                        accentEdgeOverride = semantic.amberEdge,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Sync,
-                            contentDescription = null,
-                            tint = semantic.onAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Bağlan & Eşitle",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = semantic.onAmber
-                        )
-                    }
-
-                    if (state.supabaseConfig.lastSyncedAtMillis > 0L) {
-                        val formatted = remember(state.supabaseConfig.lastSyncedAtMillis) {
-                            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-                                .format(Date(state.supabaseConfig.lastSyncedAtMillis))
-                        }
-                        Text(
-                            text = "Son eşitleme: $formatted",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tactile.onSurfaceVariant
-                        )
-                    }
-                    if (state.supabaseConfig.lastSyncStatus.isNotBlank()) {
-                        Text(
-                            text = state.supabaseConfig.lastSyncStatus,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tactile.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            item(key = "device_sync_section") {
-                var tokenInput by remember(state.syncConfig.token) {
-                    mutableStateOf(state.syncConfig.token)
-                }
-                var gistIdInput by remember(state.syncConfig.gistId) {
-                    mutableStateOf(state.syncConfig.gistId)
-                }
-
-                SettingsSectionCard(
-                    title = "Cihaz Senkronizasyonu (Windows ↔ Android)",
-                    subtitle = "Offline-first çalışır. Gizli (public: false) GitHub Gist üzerinden Windows ve Android cihazlarını eşitler; Gist ID boş bırakılırsa ilk eşitlemede otomatik oluşturulur."
-                ) {
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        label = { Text("GitHub Token (gist yetkili)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = gistIdInput,
-                        onValueChange = { gistIdInput = it },
-                        label = { Text("Gist ID (opsiyonel)") },
-                        placeholder = { Text("Boş bırakılırsa otomatik oluşturulur") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    if (state.syncConfig.gistId.isNotBlank()) {
-                        val copyShape = RoundedCornerShape(10.dp)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(copyShape)
-                                .background(tactile.surfaceVariant)
-                                .border(1.5.dp, tactile.cardBorder, copyShape)
-                                .clickable {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    clipboard?.setPrimaryClip(
-                                        ClipData.newPlainText("Kokina Gist ID", state.syncConfig.gistId)
-                                    )
-                                    viewModel.showMessage("Gist ID panoya kopyalandı.")
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Windows için Gist ID (dokun kopyala)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tactile.onSurfaceVariant
+                                    text = state.supabaseConfig.email.ifBlank { "Bağlı hesap" },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tactile.onSurface
                                 )
+                                if (state.supabaseConfig.lastSyncedAtMillis > 0L) {
+                                    val formatted = remember(state.supabaseConfig.lastSyncedAtMillis) {
+                                        SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                                            .format(Date(state.supabaseConfig.lastSyncedAtMillis))
+                                    }
+                                    Text(
+                                        text = "Son eşitleme: $formatted",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(statusBadgeShape)
+                                    .background(if (isConnected) semantic.routinesFill else tactile.surfaceVariant)
+                                    .border(
+                                        1.5.dp,
+                                        if (isConnected) semantic.routinesEdge else tactile.cardBorder,
+                                        statusBadgeShape
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
                                 Text(
-                                    text = state.syncConfig.gistId,
+                                    text = state.realtimeState.labelTr,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isConnected) semantic.onRoutines else tactile.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TactileButton(
+                                onClick = viewModel::syncSupabaseNow,
+                                enabled = !state.isBusy,
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Sync,
+                                    contentDescription = null,
+                                    tint = semantic.onAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Şimdi Eşitle",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
+                            }
+
+                            TactileButton(
+                                onClick = viewModel::signOutSupabase,
+                                enabled = !state.isBusy,
+                                variant = TactileButtonVariant.SECONDARY,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Çıkış Yap",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = tactile.onSurface
                                 )
                             }
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Gist ID Kopyala",
-                                tint = semantic.amberFill,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
 
-                    TactileButton(
-                        onClick = { viewModel.saveAndSyncNow(tokenInput, gistIdInput) },
-                        enabled = !state.isBusy,
-                        variant = TactileButtonVariant.ACCENT,
-                        accentFillOverride = semantic.amberFill,
-                        accentEdgeOverride = semantic.amberEdge,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Sync,
-                            contentDescription = null,
-                            tint = semantic.onAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                    if (state.supabaseConfig.lastSyncStatus.isNotBlank()) {
                         Text(
-                            text = if (state.syncConfig.gistId.isBlank()) {
-                                "Eşitlemeyi Başlat"
-                            } else {
-                                "Şimdi Eşitle"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = semantic.onAmber
-                        )
-                    }
-
-                    if (state.syncConfig.lastSyncedAtMillis > 0L) {
-                        val formatted = remember(state.syncConfig.lastSyncedAtMillis) {
-                            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-                                .format(Date(state.syncConfig.lastSyncedAtMillis))
-                        }
-                        Text(
-                            text = "Son eşitleme: $formatted",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tactile.onSurfaceVariant
-                        )
-                    }
-                    if (state.syncConfig.lastSyncStatus.isNotBlank()) {
-                        Text(
-                            text = state.syncConfig.lastSyncStatus,
+                            text = state.supabaseConfig.lastSyncStatus,
                             style = MaterialTheme.typography.labelMedium,
                             color = tactile.onSurfaceVariant
                         )

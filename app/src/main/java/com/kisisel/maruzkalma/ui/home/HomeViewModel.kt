@@ -51,6 +51,7 @@ class HomeViewModel(
 
     private val currentDateKeyFlow = MutableStateFlow(DateKeyProvider.todayKey())
     private val selectedTabFlow = MutableStateFlow(HomeTab.TASKS)
+    private val selectedFocusTaskIdFlow = MutableStateFlow<Long?>(null)
     private val dialogStateFlow = MutableStateFlow(DialogState())
     private val islandBannerFlow = MutableStateFlow<IslandBanner?>(null)
     private var bannerJob: Job? = null
@@ -79,6 +80,7 @@ class HomeViewModel(
         weeklyFocusTaskFlow,
         weeklyFocusScoresFlow,
         todayLogsFlow,
+        selectedFocusTaskIdFlow,
         islandBannerFlow,
         dialogStateFlow
     ) { values ->
@@ -92,8 +94,9 @@ class HomeViewModel(
         val focusRecentScores = values[5] as List<Int>
         @Suppress("UNCHECKED_CAST")
         val todayLogs = values[6] as List<TaskLogEntity>
-        val islandBanner = values[7] as IslandBanner?
-        val dialogs = values[8] as DialogState
+        val selectedFocusId = values[7] as Long?
+        val islandBanner = values[8] as IslandBanner?
+        val dialogs = values[9] as DialogState
 
         val tasksById = allActiveTasks.associateBy { it.id }
         val todayScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
@@ -103,31 +106,25 @@ class HomeViewModel(
         val visibleFocusTask = focusTask?.takeIf { !isOffDay || it.isOffDayTask }
         val focusTodayLog = visibleFocusTask?.let { latestLogByTaskId[it.id] }
 
-        val tabTasks = allActiveTasks.filter {
-            it.type == selectedTab.taskType && it.id != visibleFocusTask?.id
-        }
-        val offDayFiltered = if (isOffDay) {
-            tabTasks.filter { it.isOffDayTask }
-        } else {
-            tabTasks
-        }
-        val hiddenCount = if (isOffDay) {
-            tabTasks.count { !it.isOffDayTask }
-        } else {
-            0
-        }
-
-        val pending = mutableListOf<TaskEntity>()
-        val handled = mutableListOf<TodayHandledTask>()
-
-        offDayFiltered.forEach { task ->
-            val log = latestLogByTaskId[task.id]
-            if (log == null) {
-                pending += task
-            } else {
-                handled += TodayHandledTask(task = task, log = log)
+        fun splitByType(type: TaskType): Triple<List<TaskEntity>, List<TodayHandledTask>, Int> {
+            val typed = allActiveTasks.filter {
+                it.type == type && it.id != visibleFocusTask?.id
             }
+            val filtered = if (isOffDay) typed.filter { it.isOffDayTask } else typed
+            val hidden = if (isOffDay) typed.count { !it.isOffDayTask } else 0
+            val pending = mutableListOf<TaskEntity>()
+            val handled = mutableListOf<TodayHandledTask>()
+            filtered.forEach { task ->
+                val log = latestLogByTaskId[task.id]
+                if (log == null) pending += task else handled += TodayHandledTask(task, log)
+            }
+            return Triple(pending, handled, hidden)
         }
+
+        val (pendingOneTime, handledOneTime, hiddenOneTime) = splitByType(TaskType.ONE_TIME)
+        val (pendingRoutines, handledRoutines, hiddenRoutines) = splitByType(TaskType.DAILY_ROUTINE)
+
+        val linkedFocusTask = (selectedFocusId ?: prefs.activeFocusSession?.taskId)?.let { tasksById[it] }
 
         val hasUpdate = VersionComparator.isNewer(
             candidateTag = prefs.updateCache.latestReleaseTag,
@@ -143,14 +140,16 @@ class HomeViewModel(
             weeklyFocusTask = visibleFocusTask,
             weeklyFocusTodayLog = focusTodayLog,
             weeklyFocusRecentPreScores = focusRecentScores,
-            pendingTasks = pending,
-            todayHandledTasks = handled,
-            hiddenHeavyTaskCount = hiddenCount,
+            pendingOneTimeTasks = pendingOneTime,
+            handledOneTimeTasks = handledOneTime,
+            hiddenHeavyOneTimeCount = hiddenOneTime,
+            pendingRoutineTasks = pendingRoutines,
+            handledRoutineTasks = handledRoutines,
+            hiddenHeavyRoutineCount = hiddenRoutines,
+            selectedFocusTask = linkedFocusTask,
             activeFocusSession = prefs.activeFocusSession,
             focusPreferences = prefs.focusPreferences,
             islandBanner = islandBanner,
-            startFlow = dialogs.startFlow,
-            focusModeFlow = dialogs.focusModeFlow,
             completeFlow = dialogs.completeFlow,
             skipFlow = dialogs.skipFlow,
             editorFlow = dialogs.editorFlow,
@@ -192,6 +191,10 @@ class HomeViewModel(
         selectedTabFlow.value = tab
     }
 
+    fun selectFocusTask(task: TaskEntity?) {
+        selectedFocusTaskIdFlow.value = task?.id
+    }
+
     fun toggleOffDayMode(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setOffDayMode(enabled)
@@ -202,36 +205,6 @@ class HomeViewModel(
         }
     }
 
-    fun openStartFlow(task: TaskEntity) {
-        dialogStateFlow.update { it.copy(startFlow = ActiveStartFlow(task)) }
-    }
-
-    fun dismissStartFlow() {
-        dialogStateFlow.update { it.copy(startFlow = null) }
-    }
-
-    fun openStandaloneFocusMode() {
-        dialogStateFlow.update {
-            it.copy(focusModeFlow = ActiveFocusModeFlow(linkedTask = null, preTensionScore = null))
-        }
-    }
-
-    fun openCustomFocusFromStartSheet(task: TaskEntity, preTensionScore: Int) {
-        dialogStateFlow.update {
-            it.copy(
-                startFlow = null,
-                focusModeFlow = ActiveFocusModeFlow(
-                    linkedTask = task,
-                    preTensionScore = preTensionScore
-                )
-            )
-        }
-    }
-
-    fun dismissFocusModeSheet() {
-        dialogStateFlow.update { it.copy(focusModeFlow = null) }
-    }
-
     fun updateFocusPreferences(prefs: FocusPreferences) {
         viewModelScope.launch {
             preferencesRepository.setFocusPreferences(prefs)
@@ -239,49 +212,13 @@ class HomeViewModel(
         }
     }
 
-    fun startTimerFromSheet(
+    fun startFocusFromOdakTab(
         context: Context,
-        task: TaskEntity,
-        preTensionScore: Int,
-        durationMinutes: Int
-    ) {
-        dialogStateFlow.update { it.copy(startFlow = null) }
-        startZeroLoopFocusSession(
-            context = context,
-            focusMinutes = durationMinutes,
-            breakMinutes = 0,
-            totalCycles = 1,
-            task = task,
-            preTensionScore = preTensionScore
-        )
-    }
-
-    fun startFocusFromSheet(
-        context: Context,
-        flow: ActiveFocusModeFlow,
         focusMinutes: Int,
         breakMinutes: Int,
         totalCycles: Int
     ) {
-        dialogStateFlow.update { it.copy(focusModeFlow = null) }
-        startZeroLoopFocusSession(
-            context = context,
-            focusMinutes = focusMinutes,
-            breakMinutes = breakMinutes,
-            totalCycles = totalCycles,
-            task = flow.linkedTask,
-            preTensionScore = flow.preTensionScore ?: flow.linkedTask?.resistanceScore
-        )
-    }
-
-    private fun startZeroLoopFocusSession(
-        context: Context,
-        focusMinutes: Int,
-        breakMinutes: Int,
-        totalCycles: Int,
-        task: TaskEntity?,
-        preTensionScore: Int?
-    ) {
+        val task = uiState.value.selectedFocusTask
         viewModelScope.launch {
             val session = FocusScheduleCalculator.startSession(
                 nowMillis = System.currentTimeMillis(),
@@ -291,24 +228,12 @@ class HomeViewModel(
                 taskId = task?.id,
                 taskTitle = task?.title,
                 smallestFirstStep = task?.smallestFirstStep,
-                preTensionScore = preTensionScore
+                preTensionScore = task?.resistanceScore
             )
             preferencesRepository.setActiveFocusSession(session)
             FocusAlarmScheduler.scheduleAlarm(context, session.endTimeMillis)
             FocusAlarmScheduler.showOngoingNotification(context, session)
         }
-    }
-
-    fun proceedWithoutTimerFromSheet(
-        task: TaskEntity,
-        preTensionScore: Int
-    ) {
-        dialogStateFlow.update { it.copy(startFlow = null) }
-        requestCompleteOrAutoGraduate(
-            task = task,
-            lockedPreResistance = preTensionScore,
-            usedTimerMinutes = null
-        )
     }
 
     fun toggleTimerPause(context: Context) {
@@ -328,17 +253,22 @@ class HomeViewModel(
         }
     }
 
-    fun minimizeTimer() {
+    fun advanceFocusPhase(context: Context) {
         viewModelScope.launch {
             val current = preferencesRepository.getPreferencesOnce().activeFocusSession ?: return@launch
-            preferencesRepository.setActiveFocusSession(current.copy(isMinimized = true))
-        }
-    }
-
-    fun expandTimer() {
-        viewModelScope.launch {
-            val current = preferencesRepository.getPreferencesOnce().activeFocusSession ?: return@launch
-            preferencesRepository.setActiveFocusSession(current.copy(isMinimized = false))
+            val now = System.currentTimeMillis()
+            val next = when {
+                current.canTransitionToBreak -> FocusScheduleCalculator.advanceToBreak(current, now)
+                current.canTransitionToNextCycle -> FocusScheduleCalculator.advanceToNextCycle(current, now)
+                else -> null
+            }
+            if (next != null) {
+                preferencesRepository.setActiveFocusSession(next)
+                FocusAlarmScheduler.scheduleAlarm(context, next.endTimeMillis)
+                FocusAlarmScheduler.showOngoingNotification(context, next)
+            } else {
+                stopTimer(context)
+            }
         }
     }
 
@@ -359,6 +289,7 @@ class HomeViewModel(
             FocusAlarmScheduler.cancelAlarmNotification(context)
             FocusAlarmSoundPlayer.stop()
             preferencesRepository.setActiveFocusSession(null)
+            selectedFocusTaskIdFlow.value = null
 
             val taskId = session.taskId ?: return@launch
             val task = repository.getTaskByIdOnce(taskId) ?: return@launch
@@ -367,27 +298,6 @@ class HomeViewModel(
                 lockedPreResistance = session.preTensionScore ?: task.resistanceScore,
                 usedTimerMinutes = session.focusMinutes
             )
-        }
-    }
-
-    fun finishTimerToSkip(context: Context, session: ActiveFocusSession) {
-        viewModelScope.launch {
-            FocusAlarmScheduler.cancelAlarm(context)
-            FocusAlarmScheduler.cancelOngoingNotification(context)
-            FocusAlarmScheduler.cancelAlarmNotification(context)
-            FocusAlarmSoundPlayer.stop()
-            preferencesRepository.setActiveFocusSession(null)
-
-            val taskId = session.taskId ?: return@launch
-            val task = repository.getTaskByIdOnce(taskId) ?: return@launch
-            dialogStateFlow.update {
-                it.copy(
-                    skipFlow = ActiveSkipFlow(
-                        task = task,
-                        preTensionFromStart = session.preTensionScore
-                    )
-                )
-            }
         }
     }
 
@@ -405,6 +315,7 @@ class HomeViewModel(
     ) {
         viewModelScope.launch {
             val task = repository.getTaskByIdOnce(taskId) ?: return@launch
+            selectedFocusTaskIdFlow.value = null
             requestCompleteOrAutoGraduate(
                 task = task,
                 lockedPreResistance = preTensionScore,
@@ -501,12 +412,12 @@ class HomeViewModel(
         }
     }
 
-    fun openCreateTaskEditor() {
+    fun openCreateTaskEditor(defaultType: TaskType = selectedTabFlow.value.taskType ?: TaskType.ONE_TIME) {
         dialogStateFlow.update {
             it.copy(
                 editorFlow = ActiveEditorFlow(
                     editingTask = null,
-                    defaultType = selectedTabFlow.value.taskType
+                    defaultType = defaultType
                 )
             )
         }
@@ -587,6 +498,9 @@ class HomeViewModel(
     fun archiveTask(taskId: Long) {
         viewModelScope.launch {
             repository.archiveTask(taskId)
+            if (selectedFocusTaskIdFlow.value == taskId) {
+                selectedFocusTaskIdFlow.value = null
+            }
             dialogStateFlow.update { it.copy(editorFlow = null) }
             showSnackbar("Görev arşivlendi; geçmiş kayıtları korundu.")
         }
@@ -718,8 +632,6 @@ class HomeViewModel(
     }
 
     private data class DialogState(
-        val startFlow: ActiveStartFlow? = null,
-        val focusModeFlow: ActiveFocusModeFlow? = null,
         val completeFlow: ActiveCompleteFlow? = null,
         val skipFlow: ActiveSkipFlow? = null,
         val editorFlow: ActiveEditorFlow? = null,

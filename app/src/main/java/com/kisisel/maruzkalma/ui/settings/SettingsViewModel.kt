@@ -106,26 +106,26 @@ class SettingsViewModel(
         }
     }
 
-    fun connectSupabaseAndSync(
-        projectUrl: String,
-        publishableKey: String,
-        email: String,
-        password: String
-    ) {
+    fun signInSupabase(email: String, password: String) {
         viewModelScope.launch {
             transientState.update { it.copy(isBusy = true) }
             val result = syncManager.connectSupabaseAndSync(
-                rawProjectUrl = projectUrl,
-                publishableKey = publishableKey,
                 email = email,
                 password = password
             )
             val message = when (result) {
                 is SyncResult.Success -> result.message
                 is SyncResult.Failure -> result.message
-                SyncResult.NotConfigured -> "Supabase bilgileri eksik."
+                SyncResult.NotConfigured -> "E-posta ve şifre gereklidir."
             }
             transientState.update { it.copy(isBusy = false, snackbarMessage = message) }
+        }
+    }
+
+    fun signOutSupabase() {
+        viewModelScope.launch {
+            syncManager.signOutSupabase()
+            showMessage("Hesaptan çıkış yapıldı; yerel verilerin korundu.")
         }
     }
 
@@ -136,7 +136,7 @@ class SettingsViewModel(
             val message = when (result) {
                 is SyncResult.Success -> result.message
                 is SyncResult.Failure -> result.message
-                SyncResult.NotConfigured -> "Önce Supabase bağlantısını kurun."
+                SyncResult.NotConfigured -> "Önce hesabına giriş yap."
             }
             transientState.update { it.copy(isBusy = false, snackbarMessage = message) }
         }
@@ -153,26 +153,6 @@ class SettingsViewModel(
                 is UpdateCheckResult.Failure -> result.message
             }
             transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
-        }
-    }
-
-    fun saveAndSyncNow(token: String, gistId: String) {
-        viewModelScope.launch {
-            if (token.trim().isBlank()) {
-                showMessage("Önce gist yetkili GitHub Personal Access Token girin.")
-                return@launch
-            }
-            transientState.update { it.copy(isBusy = true) }
-            preferencesRepository.saveSyncCredentials(token = token, gistId = gistId)
-            val result = syncManager.syncNow(silent = false)
-            val message = when (result) {
-                is SyncResult.Success -> result.message
-                is SyncResult.Failure -> result.message
-                SyncResult.NotConfigured -> "Token yapılandırılmadı."
-            }
-            transientState.update {
-                it.copy(isBusy = false, snackbarMessage = message)
-            }
         }
     }
 

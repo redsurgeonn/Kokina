@@ -12,6 +12,7 @@ import com.kisisel.maruzkalma.domain.sync.KokinaSyncPayload
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPreferencesDto
 import com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState
 import com.kisisel.maruzkalma.domain.sync.SupabaseConfig
+import com.kisisel.maruzkalma.domain.sync.SupabaseConstants
 import com.kisisel.maruzkalma.domain.sync.SupabaseSyncEnvelope
 import com.kisisel.maruzkalma.domain.sync.SupabaseUrlNormalizer
 import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
@@ -76,33 +77,32 @@ class KokinaSyncManager(
     }
 
     suspend fun connectSupabaseAndSync(
-        rawProjectUrl: String,
-        publishableKey: String,
         email: String,
         password: String
     ): SyncResult {
-        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(rawProjectUrl)
-        if (normalizedUrl.isBlank() || publishableKey.isBlank() || email.isBlank() || password.isBlank()) {
-            return SyncResult.Failure("URL, Publishable Key, e-posta ve şifre gereklidir.")
+        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+        val publishableKey = SupabaseConstants.PUBLISHABLE_KEY
+        if (email.isBlank() || password.isBlank()) {
+            return SyncResult.Failure("E-posta ve şifre gereklidir.")
         }
 
         val deviceId = preferencesRepository.getOrCreateDeviceId()
         val authResult = supabaseClient.signInWithPassword(
             rawUrl = normalizedUrl,
-            publishableKey = publishableKey.trim(),
+            publishableKey = publishableKey,
             email = email.trim(),
             password = password
         )
 
         val session = authResult.getOrElse { err ->
-            val msg = err.message ?: "Supabase girişi başarısız."
+            val msg = err.message ?: "Giriş başarısız."
             preferencesRepository.updateSupabaseStatus(msg)
             return SyncResult.Failure(msg)
         }
 
         val updatedConfig = SupabaseConfig(
             projectUrl = normalizedUrl,
-            publishableKey = publishableKey.trim(),
+            publishableKey = publishableKey,
             email = session.email,
             accessToken = session.accessToken,
             refreshToken = session.refreshToken,
@@ -117,6 +117,14 @@ class KokinaSyncManager(
         val syncRes = syncSupabaseInternal(silent = false)
         startRealtimeIfConfigured()
         return syncRes
+    }
+
+    suspend fun signOutSupabase() {
+        realtimeClient.disconnect()
+        val deviceId = preferencesRepository.getOrCreateDeviceId()
+        preferencesRepository.setSupabaseConfig(
+            SupabaseConfig(deviceId = deviceId)
+        )
     }
 
     suspend fun syncNow(silent: Boolean = false): SyncResult {
@@ -164,7 +172,11 @@ class KokinaSyncManager(
     }
 
     private suspend fun ensureFreshSupabaseConfig(): SupabaseConfig? {
-        val current = preferencesRepository.getPreferencesOnce().supabaseConfig
+        val raw = preferencesRepository.getPreferencesOnce().supabaseConfig
+        val current = raw.copy(
+            projectUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL),
+            publishableKey = SupabaseConstants.PUBLISHABLE_KEY
+        )
         if (!current.isAuthenticated) return null
 
         val now = System.currentTimeMillis()

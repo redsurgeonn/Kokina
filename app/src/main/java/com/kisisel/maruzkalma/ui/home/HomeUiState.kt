@@ -11,23 +11,15 @@ import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
-enum class HomeTab(val labelTr: String, val taskType: TaskType) {
+enum class HomeTab(val labelTr: String, val taskType: TaskType?) {
     TASKS("Görevler", TaskType.ONE_TIME),
-    ROUTINES("Rutinler", TaskType.DAILY_ROUTINE)
+    ROUTINES("Rutinler", TaskType.DAILY_ROUTINE),
+    FOCUS("Odak", null)
 }
 
 data class TodayHandledTask(
     val task: TaskEntity,
     val log: TaskLogEntity
-)
-
-data class ActiveStartFlow(
-    val task: TaskEntity
-)
-
-data class ActiveFocusModeFlow(
-    val linkedTask: TaskEntity? = null,
-    val preTensionScore: Int? = null
 )
 
 data class ActiveCompleteFlow(
@@ -61,14 +53,16 @@ data class HomeUiState(
     val weeklyFocusTask: TaskEntity? = null,
     val weeklyFocusTodayLog: TaskLogEntity? = null,
     val weeklyFocusRecentPreScores: List<Int> = emptyList(),
-    val pendingTasks: List<TaskEntity> = emptyList(),
-    val todayHandledTasks: List<TodayHandledTask> = emptyList(),
-    val hiddenHeavyTaskCount: Int = 0,
+    val pendingOneTimeTasks: List<TaskEntity> = emptyList(),
+    val handledOneTimeTasks: List<TodayHandledTask> = emptyList(),
+    val hiddenHeavyOneTimeCount: Int = 0,
+    val pendingRoutineTasks: List<TaskEntity> = emptyList(),
+    val handledRoutineTasks: List<TodayHandledTask> = emptyList(),
+    val hiddenHeavyRoutineCount: Int = 0,
+    val selectedFocusTask: TaskEntity? = null,
     val activeFocusSession: ActiveFocusSession? = null,
     val focusPreferences: FocusPreferences = FocusPreferences(),
     val islandBanner: IslandBanner? = null,
-    val startFlow: ActiveStartFlow? = null,
-    val focusModeFlow: ActiveFocusModeFlow? = null,
     val completeFlow: ActiveCompleteFlow? = null,
     val skipFlow: ActiveSkipFlow? = null,
     val editorFlow: ActiveEditorFlow? = null,

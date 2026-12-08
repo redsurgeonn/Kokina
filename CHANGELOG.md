@@ -1,5 +1,14 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.9.1 — 2026-12-08
+Onuncu sürüm (`versionCode = 11`, `versionName = "0.9.1"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Sade "Hesap ve Senkronizasyon" Ekranı**: RLS korumalı Supabase URL ve `sb_publishable_...` istemci sabitleri `SupabaseConstants` içine gömüldü; Ayarlar ekranındaki GitHub Gist kartı ve teknik URL/Key kutuları kaldırıldı. Giriş yapılmamışken yalnızca E-posta, göz ikonlu Şifre ve "Giriş Yap"; giriş yapılmışken bağlı e-posta, canlı durum rozeti ve "Şimdi Eşitle" / "Çıkış Yap" butonları gösterilir.
+- **3 Sekmeli Akıcı Yatay Kaydırma (`HorizontalPager`) & Üst Bar Temizliği**: Üst bardaki kronometre ikonu kaldırıldı; **Görevler (Mavi) · Rutinler (Zümrüt) · Odak (Kehribar)** 3'lü sekmeli `HorizontalPager` eklendi. Aktif 3D dokunsal sekme kapsülü parmakla birlikte kayıp renk enterpolasyonu yapar, sayfalar hafif derinlik ölçeğiyle geçer ve `+` FAB `Odak` sekmesinde akıcı ölçekle gizlenir.
+- **Doğrudan `Odak` 3. Sekmesi (`OdakTabContent`)**: Hızlı `2 dk / 5 dk`, standart `15 / 25 / 45 dk`, özel Odak/Mola/Döngü, ses/titreşim ayarları ve dairesel canlı geri sayım kadranı 3. sekme içine taşındı. Herhangi bir görev kartındaki `▷ Başla` butonu o görevi bağlayıp ekranı doğrudan `Odak` sekmesine kaydırır.
+- **Kaydırmaya Tepki Veren `KokinaMascot` Fiziği**: Sekmeler arası kaydırmada göz bebekleri kaydırma yönüne bakar, gövde `±12°` eğilip hafif squash-stretch yapar, sap ve papyon yapraklar ikincil yay ataletiyle salınır ve `Odak` sekmesinde Kokina `FOCUSED` bakışa geçer.
+
 ## v0.9 — 2026-12-08
 Dokuzuncu sürüm (`versionCode = 10`, `versionName = "0.9"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu; yeni ayarlar DataStore içinde saklanır).
 

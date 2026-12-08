@@ -1,5 +1,14 @@
 # Sürüm Geçmişi (Changelog)
 
+## v0.8 — 2026-12-08
+Sekizinci sürüm (`versionCode = 9`, `versionName = "0.8"`). Mevcut telefon verilerinin üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `v1` korundu; yeni kalıcı veriler DataStore JSON alanlarında saklanır).
+
+### Yenilikler ve İyileştirmeler
+- **Marka Geçişi (Doable → Kokina) & Yeni Maskot (`KokinaMascot`)**: Tüm kullanıcıya dönük başlıklar, widget etiketleri (`Kokina • Görevler`, `Kokina • Rutinler`), bildirimler, `KokinaIsland` ve yedek dosya öneki (`kokina-backup-...`) **Kokina** olarak güncellendi. Yeni mat kırmızı meyve (`#DC2626`), tamamen gövde içinde kalan büyük gözler, sade gülümseme, alt merkezden inen zümrüt sap ve papyon dikenli yapraklar (`#2EB872`) + `#14181C` zeminli Adaptive Launcher ikonu ve VSYNC senkron 360° göz dönüşü / 5 mimik animasyonları eklendi.
+- **Sıfır Arka Plan Döngülü Odak Modu**: Mevcut 2–5 dk "Sadece Başla" akışı korunarak hem göreve bağlı hem bağımsız açılabilen **Odak Modu** eklendi (`5 / 15 / 25 / 45 dk` hazır süreler + özel odak/mola/döngü). Arka planda `delay(1000)` / WakeLock olmadan tek `AlarmManager.setAlarmClock` + Android sistem `Chronometer` bildirimiyle çalışır. Özel ses seçici (`OpenDocument`, `USAGE_ALARM`), titreşim ayarı ve süre dolunca kilit ekranını uyandıran `FocusCompleteActivity` (`FullScreenIntent`, "Sesi Sustur", "Molaya Geç", "Görevi Tamamla") eklendi.
+- **Offline-First Android ↔ Windows Senkronizasyonu (Gizli GitHub Gist)**: `KokinaSyncPayload`, `KokinaSyncMerger` (öğe bazlı `updatedAtMillis` Last-Write-Wins + `deletedTaskIds` tombstone önceliği + `(taskId, dateKey)` log birleşimi) ve hafif `HttpURLConnection` tabanlı `GitHubGistSyncClient` yazıldı. Ayarlar ekranına **Cihaz Senkronizasyonu (Windows ↔ Android)** kartı (token, opsiyonel Gist ID, tek tık kopyalanabilir Gist ID, 3 sn debounced + `ON_RESUME` otomatik eşitleme) eklendi.
+- **Birim Testleri**: `KokinaSyncMergerTest` ve `FocusScheduleCalculatorTest` eklendi.
+
 ## v0.7 — 2026-12-07
 Yedinci sürüm (`versionCode = 8`, `versionName = "0.7"`). Mevcut telefon verilerinin üzerine doğrudan kurulabilir (`applicationId` ve Room şeması `v1` korundu; yeni kalıcı veriler DataStore JSON alanlarında saklanır).
 

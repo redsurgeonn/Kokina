@@ -27,6 +27,7 @@ fun StartExposureSheet(
     task: TaskEntity,
     onDismiss: () -> Unit,
     onStartTimer: (preTensionScore: Int, durationMinutes: Int) -> Unit,
+    onOpenCustomFocus: (preTensionScore: Int) -> Unit,
     onContinueWithoutTimer: (preTensionScore: Int) -> Unit
 ) {
     var preTension by remember(task.id) {
@@ -83,6 +84,13 @@ fun StartExposureSheet(
                 ) {
                     Text("5 dk Başla")
                 }
+            }
+
+            FilledTonalButton(
+                onClick = { onOpenCustomFocus(preTension) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Özel Odak Modu (Süre / Mola / Ses)")
             }
 
             TextButton(

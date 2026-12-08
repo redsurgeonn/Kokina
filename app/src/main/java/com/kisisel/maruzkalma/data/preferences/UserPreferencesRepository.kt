@@ -7,14 +7,21 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
 import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationQueue
+import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
+import com.kisisel.maruzkalma.domain.focus.FocusPreferences
+import com.kisisel.maruzkalma.domain.focus.FocusScheduleCalculator
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderJson
+import com.kisisel.maruzkalma.domain.sync.KokinaSyncPreferencesDto
+import com.kisisel.maruzkalma.domain.sync.SyncConfig
+import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -44,7 +51,13 @@ data class UserPreferences(
     val pendingEvaluations: List<PendingEvaluationItem> = emptyList(),
     val routineReminders: Map<Long, RoutineReminderConfig> = emptyMap(),
     val routineTrackingModes: Map<Long, HabitTrackingMode> = emptyMap(),
-    val graduatedNotifiedTaskIds: Set<Long> = emptySet()
+    val graduatedNotifiedTaskIds: Set<Long> = emptySet(),
+    val focusPreferences: FocusPreferences = FocusPreferences(),
+    val activeFocusSession: ActiveFocusSession? = null,
+    val syncConfig: SyncConfig = SyncConfig(),
+    val itemUpdatedAtMillis: Map<String, Long> = emptyMap(),
+    val deletedTaskIds: Map<String, Long> = emptyMap(),
+    val preferencesUpdatedAtMillis: Long = 0L
 ) {
     companion object {
         const val RECOMMENDED_DAILY_TARGET = 150
@@ -75,6 +88,12 @@ class UserPreferencesRepository(context: Context) {
         val ROUTINE_REMINDERS_JSON = stringPreferencesKey("routine_reminders_json")
         val ROUTINE_TRACKING_MODES_JSON = stringPreferencesKey("routine_tracking_modes_json")
         val GRADUATED_NOTIFIED_IDS_JSON = stringPreferencesKey("graduated_notified_ids_json")
+        val FOCUS_PREFERENCES_JSON = stringPreferencesKey("focus_preferences_json")
+        val ACTIVE_FOCUS_SESSION_JSON = stringPreferencesKey("active_focus_session_json")
+        val SYNC_CONFIG_JSON = stringPreferencesKey("sync_config_json")
+        val ITEM_UPDATED_AT_JSON = stringPreferencesKey("item_updated_at_json")
+        val DELETED_TASK_IDS_JSON = stringPreferencesKey("deleted_task_ids_json")
+        val PREFS_UPDATED_AT_MILLIS = longPreferencesKey("prefs_updated_at_millis")
     }
 
     private val json = Json {
@@ -112,7 +131,13 @@ class UserPreferencesRepository(context: Context) {
                 pendingEvaluations = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON]),
                 routineReminders = RoutineReminderJson.decodeMap(prefs[Keys.ROUTINE_REMINDERS_JSON]),
                 routineTrackingModes = decodeTrackingModes(prefs[Keys.ROUTINE_TRACKING_MODES_JSON]),
-                graduatedNotifiedTaskIds = decodeLongSet(prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON])
+                graduatedNotifiedTaskIds = decodeLongSet(prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON]),
+                focusPreferences = FocusScheduleCalculator.decodePrefs(prefs[Keys.FOCUS_PREFERENCES_JSON]),
+                activeFocusSession = FocusScheduleCalculator.decodeSession(prefs[Keys.ACTIVE_FOCUS_SESSION_JSON]),
+                syncConfig = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON]),
+                itemUpdatedAtMillis = SyncJsonCodec.decodeLongMap(prefs[Keys.ITEM_UPDATED_AT_JSON]),
+                deletedTaskIds = SyncJsonCodec.decodeLongMap(prefs[Keys.DELETED_TASK_IDS_JSON]),
+                preferencesUpdatedAtMillis = prefs[Keys.PREFS_UPDATED_AT_MILLIS] ?: 0L
             )
         }
 
@@ -121,6 +146,7 @@ class UserPreferencesRepository(context: Context) {
     suspend fun setOffDayMode(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.IS_OFF_DAY_MODE] = enabled
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
@@ -149,30 +175,35 @@ class UserPreferencesRepository(context: Context) {
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setDailyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.DAILY_SCORE_TARGET] = target.coerceIn(50, 1000)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setWeeklyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.WEEKLY_SCORE_TARGET] = target.coerceIn(100, 10000)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setMonthlyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.MONTHLY_SCORE_TARGET] = target.coerceIn(500, 50000)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setYearlyScoreTarget(target: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.YEARLY_SCORE_TARGET] = target.coerceIn(1000, 500000)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
@@ -182,6 +213,7 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.WEEKLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_WEEKLY_TARGET
             prefs[Keys.MONTHLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_MONTHLY_TARGET
             prefs[Keys.YEARLY_SCORE_TARGET] = UserPreferences.RECOMMENDED_YEARLY_TARGET
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
         }
     }
 
@@ -248,6 +280,7 @@ class UserPreferencesRepository(context: Context) {
     }
 
     suspend fun cleanupTaskPreferences(taskId: Long) {
+        val now = System.currentTimeMillis()
         dataStore.edit { prefs ->
             val pending = PendingEvaluationQueue.decode(prefs[Keys.PENDING_EVALUATIONS_JSON])
             prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(
@@ -265,6 +298,91 @@ class UserPreferencesRepository(context: Context) {
             if (notified.remove(taskId)) {
                 prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON] = encodeLongSet(notified)
             }
+            val deleted = SyncJsonCodec.decodeLongMap(prefs[Keys.DELETED_TASK_IDS_JSON]).toMutableMap()
+            deleted[taskId.toString()] = now
+            prefs[Keys.DELETED_TASK_IDS_JSON] = SyncJsonCodec.encodeLongMap(deleted)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = now
+        }
+    }
+
+    suspend fun setFocusPreferences(focusPrefs: FocusPreferences) {
+        dataStore.edit { prefs ->
+            prefs[Keys.FOCUS_PREFERENCES_JSON] = FocusScheduleCalculator.encodePrefs(focusPrefs)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setActiveFocusSession(session: ActiveFocusSession?) {
+        dataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_FOCUS_SESSION_JSON] = FocusScheduleCalculator.encodeSession(session)
+        }
+    }
+
+    suspend fun recordItemUpdatedAt(key: String, timestampMillis: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            val map = SyncJsonCodec.decodeLongMap(prefs[Keys.ITEM_UPDATED_AT_JSON]).toMutableMap()
+            map[key] = timestampMillis
+            prefs[Keys.ITEM_UPDATED_AT_JSON] = SyncJsonCodec.encodeLongMap(map)
+        }
+    }
+
+    suspend fun saveSyncCredentials(token: String, gistId: String) {
+        dataStore.edit { prefs ->
+            val current = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON])
+            val updated = current.copy(
+                token = token.trim(),
+                gistId = gistId.trim()
+            )
+            prefs[Keys.SYNC_CONFIG_JSON] = SyncJsonCodec.encodeConfig(updated)
+        }
+    }
+
+    suspend fun updateSyncResult(gistId: String, lastSyncedAtMillis: Long, statusMessage: String) {
+        dataStore.edit { prefs ->
+            val current = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON])
+            val updated = current.copy(
+                gistId = gistId.trim(),
+                lastSyncedAtMillis = lastSyncedAtMillis,
+                lastSyncStatus = statusMessage
+            )
+            prefs[Keys.SYNC_CONFIG_JSON] = SyncJsonCodec.encodeConfig(updated)
+        }
+    }
+
+    suspend fun updateSyncStatus(statusMessage: String) {
+        dataStore.edit { prefs ->
+            val current = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON])
+            prefs[Keys.SYNC_CONFIG_JSON] = SyncJsonCodec.encodeConfig(
+                current.copy(lastSyncStatus = statusMessage)
+            )
+        }
+    }
+
+    suspend fun applyMergedSyncState(
+        prefsDto: KokinaSyncPreferencesDto,
+        pendingEvaluations: List<PendingEvaluationItem>,
+        itemUpdatedAtMillis: Map<String, Long>,
+        deletedTaskIds: Map<String, Long>
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = prefsDto.themeMode.name
+            prefs[Keys.IS_OFF_DAY_MODE] = prefsDto.isOffDayMode
+            prefs[Keys.DAILY_SCORE_TARGET] = prefsDto.dailyScoreTarget.coerceIn(50, 1000)
+            prefs[Keys.WEEKLY_SCORE_TARGET] = prefsDto.weeklyScoreTarget.coerceIn(100, 10000)
+            prefs[Keys.MONTHLY_SCORE_TARGET] = prefsDto.monthlyScoreTarget.coerceIn(500, 50000)
+            prefs[Keys.YEARLY_SCORE_TARGET] = prefsDto.yearlyScoreTarget.coerceIn(1000, 500000)
+            prefs[Keys.ROUTINE_REMINDERS_JSON] = RoutineReminderJson.encodeMap(
+                prefsDto.routineReminders.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }.toMap()
+            )
+            prefs[Keys.ROUTINE_TRACKING_MODES_JSON] = encodeTrackingModes(
+                prefsDto.routineTrackingModes.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }.toMap()
+            )
+            prefs[Keys.GRADUATED_NOTIFIED_IDS_JSON] = encodeLongSet(prefsDto.graduatedNotifiedTaskIds.toSet())
+            prefs[Keys.FOCUS_PREFERENCES_JSON] = FocusScheduleCalculator.encodePrefs(prefsDto.focusPreferences)
+            prefs[Keys.PENDING_EVALUATIONS_JSON] = PendingEvaluationQueue.encode(pendingEvaluations)
+            prefs[Keys.ITEM_UPDATED_AT_JSON] = SyncJsonCodec.encodeLongMap(itemUpdatedAtMillis)
+            prefs[Keys.DELETED_TASK_IDS_JSON] = SyncJsonCodec.encodeLongMap(deletedTaskIds)
+            prefs[Keys.PREFS_UPDATED_AT_MILLIS] = prefsDto.updatedAtMillis
         }
     }
 

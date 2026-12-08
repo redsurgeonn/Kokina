@@ -33,7 +33,12 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -337,10 +342,129 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "device_sync_section") {
+                var tokenInput by remember(state.syncConfig.token) {
+                    mutableStateOf(state.syncConfig.token)
+                }
+                var gistIdInput by remember(state.syncConfig.gistId) {
+                    mutableStateOf(state.syncConfig.gistId)
+                }
+
+                SettingsSectionCard(
+                    title = "Cihaz Senkronizasyonu (Windows ↔ Android)",
+                    subtitle = "Offline-first çalışır. Gizli (public: false) GitHub Gist üzerinden Windows ve Android cihazlarını eşitler; Gist ID boş bırakılırsa ilk eşitlemede otomatik oluşturulur."
+                ) {
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("GitHub Token (gist yetkili)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = gistIdInput,
+                        onValueChange = { gistIdInput = it },
+                        label = { Text("Gist ID (opsiyonel)") },
+                        placeholder = { Text("Boş bırakılırsa otomatik oluşturulur") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (state.syncConfig.gistId.isNotBlank()) {
+                        val copyShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(copyShape)
+                                .background(tactile.surfaceVariant)
+                                .border(1.5.dp, tactile.cardBorder, copyShape)
+                                .clickable {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(
+                                        ClipData.newPlainText("Kokina Gist ID", state.syncConfig.gistId)
+                                    )
+                                    viewModel.showMessage("Gist ID panoya kopyalandı.")
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Windows için Gist ID (dokun kopyala)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                                Text(
+                                    text = state.syncConfig.gistId,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tactile.onSurface
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Gist ID Kopyala",
+                                tint = semantic.amberFill,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    TactileButton(
+                        onClick = { viewModel.saveAndSyncNow(tokenInput, gistIdInput) },
+                        enabled = !state.isBusy,
+                        variant = TactileButtonVariant.ACCENT,
+                        accentFillOverride = semantic.amberFill,
+                        accentEdgeOverride = semantic.amberEdge,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Sync,
+                            contentDescription = null,
+                            tint = semantic.onAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.syncConfig.gistId.isBlank()) {
+                                "Eşitlemeyi Başlat"
+                            } else {
+                                "Şimdi Eşitle"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = semantic.onAmber
+                        )
+                    }
+
+                    if (state.syncConfig.lastSyncedAtMillis > 0L) {
+                        val formatted = remember(state.syncConfig.lastSyncedAtMillis) {
+                            SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                                .format(Date(state.syncConfig.lastSyncedAtMillis))
+                        }
+                        Text(
+                            text = "Son eşitleme: $formatted",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                    if (state.syncConfig.lastSyncStatus.isNotBlank()) {
+                        Text(
+                            text = state.syncConfig.lastSyncStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             item(key = "backup_section") {
                 SettingsSectionCard(
                     title = "Yerel Yedekleme (.json)",
-                    subtitle = "Verilerin yalnızca cihazında tutulur. Güncelleme veya cihaz değişimi öncesi tüm görev ve geçmişini JSON dosyası olarak yedekleyebilirsin."
+                    subtitle = "Verilerin cihazında tutulur. Güncelleme veya cihaz değişimi öncesi tüm görev ve geçmişini JSON dosyası olarak yedekleyebilirsin."
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -348,7 +472,7 @@ fun SettingsScreen(
                     ) {
                         TactileButton(
                             onClick = {
-                                val fileName = "doable_yedek_${DateKeyProvider.todayKey()}.json"
+                                val fileName = "kokina-backup-${DateKeyProvider.todayKey()}.json"
                                 exportLauncher.launch(fileName)
                             },
                             enabled = !state.isBusy,
@@ -468,7 +592,7 @@ fun SettingsScreen(
 
             item(key = "app_version") {
                 Text(
-                    text = "Doable v${BuildConfig.VERSION_NAME} · Tamamen offline (${BuildConfig.APPLICATION_ID})",
+                    text = "Kokina v${BuildConfig.VERSION_NAME} · Offline-first (${BuildConfig.APPLICATION_ID})",
                     style = MaterialTheme.typography.labelMedium,
                     color = tactile.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)

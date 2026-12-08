@@ -13,6 +13,7 @@ import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.report.WeeklyReportFormatter
+import com.kisisel.maruzkalma.domain.sync.KokinaSyncMerger
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.widget.WidgetUpdater
 import com.kisisel.maruzkalma.worker.RoutineReminderScheduler
@@ -22,7 +23,8 @@ import kotlinx.coroutines.flow.map
 class ExposureRepository(
     private val appContext: Context,
     private val database: AppDatabase,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val onLocalDataMutated: () -> Unit = {}
 ) {
     private val taskDao = database.taskDao()
     private val taskLogDao = database.taskLogDao()
@@ -76,8 +78,10 @@ class ExposureRepository(
             )
             val savedId = taskDao.upsert(entity)
             if (savedId > 0L) savedId else entity.id
-        }.also {
+        }.also { savedId ->
+            preferencesRepository.recordItemUpdatedAt(KokinaSyncMerger.taskKey(savedId), now)
             WidgetUpdater.refreshAll(appContext)
+            onLocalDataMutated()
         }
     }
 
@@ -86,6 +90,7 @@ class ExposureRepository(
         RoutineReminderScheduler.cancelAllForTask(appContext, taskId)
         preferencesRepository.cleanupTaskPreferences(taskId)
         WidgetUpdater.refreshAll(appContext)
+        onLocalDataMutated()
     }
 
     suspend fun getTaskByIdOnce(taskId: Long): TaskEntity? = taskDao.getTaskById(taskId)
@@ -126,9 +131,11 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        preferencesRepository.recordItemUpdatedAt(KokinaSyncMerger.logKey(task.id, dateKey), now)
         RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
         preferencesRepository.removePendingEvaluation(task.id, dateKey)
         WidgetUpdater.refreshAll(appContext)
+        onLocalDataMutated()
     }
 
     suspend fun skipTask(
@@ -151,8 +158,10 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        preferencesRepository.recordItemUpdatedAt(KokinaSyncMerger.logKey(task.id, dateKey), now)
         RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
         WidgetUpdater.refreshAll(appContext)
+        onLocalDataMutated()
     }
 
     suspend fun toggleQuickCompleteFromWidget(
@@ -253,9 +262,14 @@ class ExposureRepository(
                 logId = matchingLog.id,
                 postDifficultyScore = postDifficultyScore.coerceIn(1, 10)
             )
+            preferencesRepository.recordItemUpdatedAt(
+                KokinaSyncMerger.logKey(item.taskId, targetDateKey),
+                System.currentTimeMillis()
+            )
         }
         preferencesRepository.removePendingEvaluationItem(item)
         WidgetUpdater.refreshAll(appContext)
+        onLocalDataMutated()
     }
 
     /**

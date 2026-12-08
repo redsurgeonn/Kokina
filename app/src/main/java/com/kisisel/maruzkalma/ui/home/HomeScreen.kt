@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,14 +71,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import com.kisisel.maruzkalma.domain.model.LogStatus
-import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
-import com.kisisel.maruzkalma.ui.components.FrogMood
+import com.kisisel.maruzkalma.ui.components.KokinaMascot
+import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileFab
 import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
 import com.kisisel.maruzkalma.ui.home.components.CompleteDialog
-import com.kisisel.maruzkalma.ui.home.components.DoableIsland
+import com.kisisel.maruzkalma.ui.home.components.FocusModeSheet
 import com.kisisel.maruzkalma.ui.home.components.FocusTimerDialog
+import com.kisisel.maruzkalma.ui.home.components.KokinaIsland
 import com.kisisel.maruzkalma.ui.home.components.SkipDialog
 import com.kisisel.maruzkalma.ui.home.components.StartExposureSheet
 import com.kisisel.maruzkalma.ui.home.components.TaskCard
@@ -107,8 +109,8 @@ fun HomeScreen(
         viewModel.consumeSnackbar()
     }
 
-    val runningTimer = state.runningTimer
-    val minimizedTimer = runningTimer?.takeIf { it.isMinimized }
+    val activeFocus = state.activeFocusSession
+    val minimizedFocus = activeFocus?.takeIf { it.isMinimized }
 
     // --- VSYNC senkron göz yörüngesi & Predictive Back ilerlemesi (draw/layer aşamasında okunur) ---
     val eyeOrbitAnim = remember { Animatable(0f) }
@@ -194,11 +196,11 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DoableFrogMascot(
+                            KokinaMascot(
                                 mood = when {
-                                    frogCheer -> FrogMood.PROUD
-                                    state.isOffDayMode -> FrogMood.SLEEPY
-                                    else -> FrogMood.CALM
+                                    frogCheer -> KokinaMood.PROUD
+                                    state.isOffDayMode -> KokinaMood.SLEEPY
+                                    else -> KokinaMood.CALM
                                 },
                                 modifier = Modifier
                                     .size(28.dp)
@@ -210,7 +212,7 @@ fun HomeScreen(
                             )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Doable",
+                                text = "Kokina",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = tactile.onSurface
@@ -286,6 +288,14 @@ fun HomeScreen(
                                     color = if (state.isOffDayMode) semantic.onOffDay else tactile.onSurfaceVariant
                                 )
                             }
+                        }
+
+                        IconButton(onClick = viewModel::openStandaloneFocusMode) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = "Odak Modu",
+                                tint = semantic.amberFill
+                            )
                         }
 
                         IconButton(onClick = onNavigateToPerformance) {
@@ -450,12 +460,12 @@ fun HomeScreen(
             }
         }
 
-        DoableIsland(
-            minimizedTimer = minimizedTimer,
+        KokinaIsland(
+            minimizedFocusSession = minimizedFocus,
             banner = state.islandBanner,
             onExpandTimer = viewModel::expandTimer,
             onCompleteFromTimer = {
-                minimizedTimer?.let { viewModel.finishTimerToComplete(context, it) }
+                minimizedFocus?.let { viewModel.finishTimerToComplete(context, it) }
             },
             onEnableOffDayFromSkip = { viewModel.toggleOffDayMode(true) },
             modifier = Modifier.align(Alignment.TopCenter)
@@ -469,20 +479,36 @@ fun HomeScreen(
             onStartTimer = { preScore, minutes ->
                 viewModel.startTimerFromSheet(context, flow.task, preScore, minutes)
             },
+            onOpenCustomFocus = { preScore ->
+                viewModel.openCustomFocusFromStartSheet(flow.task, preScore)
+            },
             onContinueWithoutTimer = { preScore ->
                 viewModel.proceedWithoutTimerFromSheet(flow.task, preScore)
             }
         )
     }
 
-    runningTimer?.takeIf { !it.isMinimized }?.let { timer ->
+    state.focusModeFlow?.let { flow ->
+        FocusModeSheet(
+            linkedTask = flow.linkedTask,
+            preTensionScore = flow.preTensionScore,
+            focusPreferences = state.focusPreferences,
+            onDismiss = viewModel::dismissFocusModeSheet,
+            onUpdatePreferences = viewModel::updateFocusPreferences,
+            onStartFocus = { focusMin, breakMin, cycles ->
+                viewModel.startFocusFromSheet(context, flow, focusMin, breakMin, cycles)
+            }
+        )
+    }
+
+    activeFocus?.takeIf { !it.isMinimized }?.let { session ->
         FocusTimerDialog(
-            timer = timer,
+            session = session,
             onTogglePause = { viewModel.toggleTimerPause(context) },
             onMinimize = viewModel::minimizeTimer,
             onStop = { viewModel.stopTimer(context) },
-            onCompleteClick = { viewModel.finishTimerToComplete(context, timer) },
-            onSkipClick = { viewModel.finishTimerToSkip(context, timer) }
+            onCompleteClick = { viewModel.finishTimerToComplete(context, session) },
+            onSkipClick = { viewModel.finishTimerToSkip(context, session) }
         )
     }
 
@@ -596,9 +622,9 @@ private fun EmptyBoardState(
 ) {
     val tactile = LocalTactileColors.current
     val mood = when {
-        hasHandledToday -> FrogMood.PROUD
-        isOffDayMode -> FrogMood.SLEEPY
-        else -> FrogMood.CALM
+        hasHandledToday -> KokinaMood.PROUD
+        isOffDayMode -> KokinaMood.SLEEPY
+        else -> KokinaMood.CALM
     }
     val message = when {
         hasHandledToday -> "Bugünkü ${tab.labelTr.lowercase()} tamam, zihnin rahat."
@@ -614,7 +640,7 @@ private fun EmptyBoardState(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            DoableFrogMascot(
+            KokinaMascot(
                 mood = mood,
                 modifier = Modifier.size(72.dp),
                 eyeOrbitDegreesProvider = eyeOrbitDegreesProvider

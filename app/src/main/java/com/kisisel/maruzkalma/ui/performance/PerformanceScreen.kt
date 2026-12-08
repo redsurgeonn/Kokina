@@ -46,8 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.domain.score.DailyPerformanceRow
 import com.kisisel.maruzkalma.domain.score.PerformancePeriod
-import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
-import com.kisisel.maruzkalma.ui.components.FrogMood
+import com.kisisel.maruzkalma.ui.components.KokinaMascot
+import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileButton
 import com.kisisel.maruzkalma.ui.components.TactileButtonVariant
 import com.kisisel.maruzkalma.ui.components.TactileCard
@@ -157,8 +157,8 @@ fun PerformanceScreen(
                                         color = tactile.onSurface
                                     )
                                 }
-                                DoableFrogMascot(
-                                    mood = if (progress >= 1f) FrogMood.PROUD else FrogMood.CALM,
+                                KokinaMascot(
+                                    mood = if (progress >= 1f) KokinaMood.PROUD else KokinaMood.CALM,
                                     modifier = Modifier.size(36.dp)
                                 )
                             }

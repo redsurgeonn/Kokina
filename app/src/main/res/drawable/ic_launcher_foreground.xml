@@ -4,56 +4,74 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Mat mürekkep siyahı (#121619) kurbağa gövde + kafa köprüsü -->
+    <!-- Alt merkezden inen kısa düz zümrüt sap (#2EB872) -->
     <path
-        android:fillColor="#121619"
-        android:pathData="M24,75 C24.5,61 28,53 31,48 C34,40 42,38.5 54,38.5 C66,38.5 74,40 77,48 C80,53 83.5,61 84,75 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M54,70 L54,79"
+        android:strokeColor="#2EB872"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
 
-    <!-- Sol göz dış halkası (#121619) -->
+    <!-- Sol simetrik dikenli papyon Kokina yaprağı (#2EB872) -->
     <path
-        android:fillColor="#121619"
-        android:pathData="M37,31 A14,14 0 1,0 37,59 A14,14 0 1,0 37,31 Z" />
+        android:fillColor="#2EB872"
+        android:pathData="M54,75.5 L47.2,71.0 L44.5,73.6 L38.4,71.6 L37.0,74.6 L31.0,76.6 L37.0,78.6 L38.4,81.6 L44.5,79.6 L47.2,82.2 L54,77.7 Z" />
 
-    <!-- Sağ göz dış halkası (#121619) -->
+    <!-- Sağ simetrik dikenli papyon Kokina yaprağı (#2EB872) -->
     <path
-        android:fillColor="#121619"
-        android:pathData="M71,31 A14,14 0 1,0 71,59 A14,14 0 1,0 71,31 Z" />
+        android:fillColor="#2EB872"
+        android:pathData="M54,75.5 L60.8,71.0 L63.5,73.6 L69.6,71.6 L71.0,74.6 L77.0,76.6 L71.0,78.6 L69.6,81.6 L63.5,79.6 L60.8,82.2 L54,77.7 Z" />
+
+    <!-- Dış kontursuz tam yuvarlak mat kırmızı Kokina meyvesi (#DC2626) -->
+    <path
+        android:fillColor="#DC2626"
+        android:pathData="M54,25 A23,23 0 1,0 54,71 A23,23 0 1,0 54,25 Z" />
+
+    <!-- Sol göz mürekkep siyahı çerçeve (#14181C) -->
+    <path
+        android:fillColor="#14181C"
+        android:pathData="M45.2,38.9 A7.7,7.7 0 1,0 45.2,54.3 A7.7,7.7 0 1,0 45.2,38.9 Z" />
+
+    <!-- Sağ göz mürekkep siyahı çerçeve (#14181C) -->
+    <path
+        android:fillColor="#14181C"
+        android:pathData="M62.8,38.9 A7.7,7.7 0 1,0 62.8,54.3 A7.7,7.7 0 1,0 62.8,38.9 Z" />
 
     <!-- Sol beyaz göz -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M37,34.2 A10.8,10.8 0 1,0 37,55.8 A10.8,10.8 0 1,0 37,34.2 Z" />
+        android:pathData="M45.2,40.9 A5.7,5.7 0 1,0 45.2,52.3 A5.7,5.7 0 1,0 45.2,40.9 Z" />
 
     <!-- Sağ beyaz göz -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M71,34.2 A10.8,10.8 0 1,0 71,55.8 A10.8,10.8 0 1,0 71,34.2 Z" />
+        android:pathData="M62.8,40.9 A5.7,5.7 0 1,0 62.8,52.3 A5.7,5.7 0 1,0 62.8,40.9 Z" />
 
-    <!-- Sol göz bebeği (#121619) -->
+    <!-- Sol göz bebeği (#14181C) -->
     <path
-        android:fillColor="#121619"
-        android:pathData="M38.5,39.2 A4.6,4.6 0 1,0 38.5,48.4 A4.6,4.6 0 1,0 38.5,39.2 Z" />
+        android:fillColor="#14181C"
+        android:pathData="M46.0,43.3 A2.8,2.8 0 1,0 46.0,48.9 A2.8,2.8 0 1,0 46.0,43.3 Z" />
 
-    <!-- Sağ göz bebeği (#121619) -->
+    <!-- Sağ göz bebeği (#14181C) -->
     <path
-        android:fillColor="#121619"
-        android:pathData="M72.5,39.2 A4.6,4.6 0 1,0 72.5,48.4 A4.6,4.6 0 1,0 72.5,39.2 Z" />
+        android:fillColor="#14181C"
+        android:pathData="M63.6,43.3 A2.8,2.8 0 1,0 63.6,48.9 A2.8,2.8 0 1,0 63.6,43.3 Z" />
 
-    <!-- Sol göz parlama çentiği -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M40.7,40.0 A1.8,1.8 0 1,0 40.7,43.6 A1.8,1.8 0 1,0 40.7,40.0 Z" />
-
-    <!-- Sağ göz parlama çentiği -->
+    <!-- Sol göz sağ üst beyaz çentik -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M74.7,40.0 A1.8,1.8 0 1,0 74.7,43.6 A1.8,1.8 0 1,0 74.7,40.0 Z" />
+        android:pathData="M47.1,43.8 A1.05,1.05 0 1,0 47.1,45.9 A1.05,1.05 0 1,0 47.1,43.8 Z" />
 
-    <!-- Zümrüt yeşili sakin gülümseme -->
+    <!-- Sağ göz sağ üst beyaz çentik -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64.7,43.8 A1.05,1.05 0 1,0 64.7,45.9 A1.05,1.05 0 1,0 64.7,43.8 Z" />
+
+    <!-- Minik kavisli siyah gülümseme (#14181C) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M49,57 Q54,62 59,57"
-        android:strokeColor="#2EB872"
+        android:pathData="M50.6,57.8 Q54,61.2 57.4,57.8"
+        android:strokeColor="#14181C"
         android:strokeLineCap="round"
-        android:strokeWidth="2.8" />
+        android:strokeWidth="2.0" />
 </vector>

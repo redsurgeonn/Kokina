@@ -5,16 +5,23 @@ import com.kisisel.maruzkalma.data.backup.BackupManager
 import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
+import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
     val database: AppDatabase = AppDatabase.getInstance(appContext)
     val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(appContext)
-    val exposureRepository: ExposureRepository = ExposureRepository(
+    val syncManager: KokinaSyncManager = KokinaSyncManager(
         appContext = appContext,
         database = database,
         preferencesRepository = preferencesRepository
+    )
+    val exposureRepository: ExposureRepository = ExposureRepository(
+        appContext = appContext,
+        database = database,
+        preferencesRepository = preferencesRepository,
+        onLocalDataMutated = { syncManager.scheduleDebouncedSync() }
     )
     val backupManager: BackupManager = BackupManager(database = database)
 }

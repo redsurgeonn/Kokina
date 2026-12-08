@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma.ui.settings
 
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.sync.SyncConfig
 
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -15,6 +16,7 @@ data class SettingsUiState(
     val endOfDayNotificationEnabled: Boolean = false,
     val endOfDayNotificationHour: Int = 22,
     val endOfDayNotificationMinute: Int = 0,
+    val syncConfig: SyncConfig = SyncConfig(),
     val isBusy: Boolean = false,
     val snackbarMessage: String? = null
 )

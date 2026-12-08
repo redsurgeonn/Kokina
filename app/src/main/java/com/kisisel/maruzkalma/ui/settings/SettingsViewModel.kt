@@ -9,7 +9,9 @@ import com.kisisel.maruzkalma.data.backup.BackupManager
 import com.kisisel.maruzkalma.data.backup.BackupResult
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
+import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.sync.SyncResult
 import com.kisisel.maruzkalma.worker.WorkScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,7 +24,8 @@ import kotlinx.coroutines.launch
 class SettingsViewModel(
     private val repository: ExposureRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val backupManager: BackupManager
+    private val backupManager: BackupManager,
+    private val syncManager: KokinaSyncManager
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
@@ -43,6 +46,7 @@ class SettingsViewModel(
             endOfDayNotificationEnabled = prefs.endOfDayNotificationEnabled,
             endOfDayNotificationHour = prefs.endOfDayNotificationHour,
             endOfDayNotificationMinute = prefs.endOfDayNotificationMinute,
+            syncConfig = prefs.syncConfig,
             isBusy = transient.isBusy,
             snackbarMessage = transient.snackbarMessage
         )
@@ -55,29 +59,63 @@ class SettingsViewModel(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             preferencesRepository.setThemeMode(mode)
+            syncManager.scheduleDebouncedSync()
         }
     }
 
     fun setDailyTarget(value: Int) {
-        viewModelScope.launch { preferencesRepository.setDailyScoreTarget(value) }
+        viewModelScope.launch {
+            preferencesRepository.setDailyScoreTarget(value)
+            syncManager.scheduleDebouncedSync()
+        }
     }
 
     fun setWeeklyTarget(value: Int) {
-        viewModelScope.launch { preferencesRepository.setWeeklyScoreTarget(value) }
+        viewModelScope.launch {
+            preferencesRepository.setWeeklyScoreTarget(value)
+            syncManager.scheduleDebouncedSync()
+        }
     }
 
     fun setMonthlyTarget(value: Int) {
-        viewModelScope.launch { preferencesRepository.setMonthlyScoreTarget(value) }
+        viewModelScope.launch {
+            preferencesRepository.setMonthlyScoreTarget(value)
+            syncManager.scheduleDebouncedSync()
+        }
     }
 
     fun setYearlyTarget(value: Int) {
-        viewModelScope.launch { preferencesRepository.setYearlyScoreTarget(value) }
+        viewModelScope.launch {
+            preferencesRepository.setYearlyScoreTarget(value)
+            syncManager.scheduleDebouncedSync()
+        }
     }
 
     fun resetTargetsToRecommended() {
         viewModelScope.launch {
             preferencesRepository.resetTargetsToRecommended()
+            syncManager.scheduleDebouncedSync()
             showMessage("Hedefler önerilen değerlere sıfırlandı.")
+        }
+    }
+
+    fun saveAndSyncNow(token: String, gistId: String) {
+        viewModelScope.launch {
+            if (token.trim().isBlank()) {
+                showMessage("Önce gist yetkili GitHub Personal Access Token girin.")
+                return@launch
+            }
+            transientState.update { it.copy(isBusy = true) }
+            preferencesRepository.saveSyncCredentials(token = token, gistId = gistId)
+            val result = syncManager.syncNow(silent = false)
+            val message = when (result) {
+                is SyncResult.Success -> result.message
+                is SyncResult.Failure -> result.message
+                SyncResult.NotConfigured -> "Token yapılandırılmadı."
+            }
+            transientState.update {
+                it.copy(isBusy = false, snackbarMessage = message)
+            }
         }
     }
 

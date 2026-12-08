@@ -3,11 +3,12 @@ package com.kisisel.maruzkalma.ui.home
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.data.local.entity.TaskLogEntity
 import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
+import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
+import com.kisisel.maruzkalma.domain.focus.FocusPreferences
 import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
-import com.kisisel.maruzkalma.timer.RunningFocusTimer
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
 enum class HomeTab(val labelTr: String, val taskType: TaskType) {
@@ -22,6 +23,11 @@ data class TodayHandledTask(
 
 data class ActiveStartFlow(
     val task: TaskEntity
+)
+
+data class ActiveFocusModeFlow(
+    val linkedTask: TaskEntity? = null,
+    val preTensionScore: Int? = null
 )
 
 data class ActiveCompleteFlow(
@@ -58,9 +64,11 @@ data class HomeUiState(
     val pendingTasks: List<TaskEntity> = emptyList(),
     val todayHandledTasks: List<TodayHandledTask> = emptyList(),
     val hiddenHeavyTaskCount: Int = 0,
-    val runningTimer: RunningFocusTimer? = null,
+    val activeFocusSession: ActiveFocusSession? = null,
+    val focusPreferences: FocusPreferences = FocusPreferences(),
     val islandBanner: IslandBanner? = null,
     val startFlow: ActiveStartFlow? = null,
+    val focusModeFlow: ActiveFocusModeFlow? = null,
     val completeFlow: ActiveCompleteFlow? = null,
     val skipFlow: ActiveSkipFlow? = null,
     val editorFlow: ActiveEditorFlow? = null,

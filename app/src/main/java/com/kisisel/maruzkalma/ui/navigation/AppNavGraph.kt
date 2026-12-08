@@ -101,7 +101,8 @@ class HomeViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return HomeViewModel(
             repository = container.exposureRepository,
-            preferencesRepository = container.preferencesRepository
+            preferencesRepository = container.preferencesRepository,
+            syncManager = container.syncManager
         ) as T
     }
 }
@@ -126,7 +127,8 @@ private class SettingsViewModelFactory(
         return SettingsViewModel(
             repository = container.exposureRepository,
             preferencesRepository = container.preferencesRepository,
-            backupManager = container.backupManager
+            backupManager = container.backupManager,
+            syncManager = container.syncManager
         ) as T
     }
 }

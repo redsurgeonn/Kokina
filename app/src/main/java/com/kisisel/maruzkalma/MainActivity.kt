@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.timer.FocusCompleteActivity
 import com.kisisel.maruzkalma.timer.FocusTimerService
 import com.kisisel.maruzkalma.ui.home.HomeViewModel
 import com.kisisel.maruzkalma.ui.navigation.AppNavGraph
@@ -97,9 +98,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleTimerNotificationIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(FocusTimerService.EXTRA_COMPLETE_FROM_NOTIFICATION, false) == true) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(FocusTimerService.EXTRA_COMPLETE_FROM_NOTIFICATION, false)) {
             intent.removeExtra(FocusTimerService.EXTRA_COMPLETE_FROM_NOTIFICATION)
             homeViewModel.openCompleteFromNotification(this)
+        }
+        val focusTaskId = intent.getLongExtra(FocusCompleteActivity.EXTRA_COMPLETE_TASK_ID, -1L)
+        if (focusTaskId > 0L) {
+            val preScore = intent.getIntExtra(FocusCompleteActivity.EXTRA_COMPLETE_PRE_SCORE, 5)
+            val minutes = intent.getIntExtra(FocusCompleteActivity.EXTRA_COMPLETE_MINUTES, 25)
+            intent.removeExtra(FocusCompleteActivity.EXTRA_COMPLETE_TASK_ID)
+            homeViewModel.openCompleteFromFocusActivity(
+                taskId = focusTaskId,
+                preTensionScore = preScore,
+                durationMinutes = minutes
+            )
         }
     }
 }

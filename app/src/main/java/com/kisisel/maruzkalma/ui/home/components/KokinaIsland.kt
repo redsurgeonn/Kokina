@@ -27,20 +27,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.R
-import com.kisisel.maruzkalma.timer.RunningFocusTimer
-import com.kisisel.maruzkalma.ui.components.DoableFrogMascot
-import com.kisisel.maruzkalma.ui.components.FrogMood
+import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
+import com.kisisel.maruzkalma.domain.focus.FocusPhase
+import com.kisisel.maruzkalma.ui.components.KokinaMascot
+import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
+import kotlinx.coroutines.delay
 
 sealed interface IslandBanner {
     data class Completed(val text: String) : IslandBanner
@@ -50,8 +56,8 @@ sealed interface IslandBanner {
 }
 
 @Composable
-fun DoableIsland(
-    minimizedTimer: RunningFocusTimer?,
+fun KokinaIsland(
+    minimizedFocusSession: ActiveFocusSession?,
     banner: IslandBanner?,
     onExpandTimer: () -> Unit,
     onCompleteFromTimer: () -> Unit,
@@ -61,7 +67,20 @@ fun DoableIsland(
     val tactile = LocalTactileColors.current
     val semantic = LocalSemanticColors.current
 
-    val isVisible = minimizedTimer != null || banner != null
+    // Yalnızca ekranda görünürken UI göstergesini günceller; arka planda sıfır döngü.
+    var nowMillis by remember(minimizedFocusSession?.endTimeMillis) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(minimizedFocusSession?.endTimeMillis, minimizedFocusSession?.isPaused) {
+        val active = minimizedFocusSession ?: return@LaunchedEffect
+        while (!active.isPaused) {
+            nowMillis = System.currentTimeMillis()
+            if (nowMillis >= active.endTimeMillis) break
+            delay(1_000L)
+        }
+    }
+
+    val isVisible = minimizedFocusSession != null || banner != null
 
     AnimatedVisibility(
         visible = isVisible,
@@ -79,7 +98,7 @@ fun DoableIsland(
     ) {
         val shape = RoundedCornerShape(16.dp)
         val accentBorder = when {
-            minimizedTimer != null -> semantic.amberEdge
+            minimizedFocusSession != null -> semantic.amberEdge
             banner is IslandBanner.Completed -> semantic.amberEdge
             banner is IslandBanner.HabitGraduated -> semantic.routinesEdge
             banner is IslandBanner.OffDayActivated -> semantic.offDayEdge
@@ -103,7 +122,7 @@ fun DoableIsland(
                     .background(tactile.cardBackground)
                     .border(1.5.dp, accentBorder, shape)
                     .then(
-                        if (minimizedTimer != null) {
+                        if (minimizedFocusSession != null) {
                             Modifier.clickable(onClick = onExpandTimer)
                         } else {
                             Modifier
@@ -114,19 +133,25 @@ fun DoableIsland(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 when {
-                    minimizedTimer != null -> {
-                        val timeText = formatTimer(minimizedTimer.remainingSeconds)
+                    minimizedFocusSession != null -> {
+                        val remainingSec = minimizedFocusSession.remainingSecondsAt(nowMillis)
+                        val timeText = formatTimer(remainingSec)
+                        val titlePrefix = if (minimizedFocusSession.phase == FocusPhase.BREAK) {
+                            "Mola"
+                        } else {
+                            minimizedFocusSession.taskTitle ?: "Odak"
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            DoableFrogMascot(
-                                mood = FrogMood.FOCUSED,
+                            KokinaMascot(
+                                mood = KokinaMood.FOCUSED,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "$timeText • ${minimizedTimer.taskTitle}",
+                                text = "$timeText • $titlePrefix",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = tactile.onSurface,
@@ -148,7 +173,7 @@ fun DoableIsland(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Outlined.Check,
-                                    contentDescription = "Tamamla",
+                                    contentDescription = "Bitir",
                                     tint = semantic.onAmber,
                                     modifier = Modifier.size(15.dp)
                                 )
@@ -168,8 +193,8 @@ fun DoableIsland(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            DoableFrogMascot(
-                                mood = FrogMood.PROUD,
+                            KokinaMascot(
+                                mood = KokinaMood.PROUD,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -190,8 +215,8 @@ fun DoableIsland(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            DoableFrogMascot(
-                                mood = FrogMood.PROUD,
+                            KokinaMascot(
+                                mood = KokinaMood.PROUD,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -212,8 +237,8 @@ fun DoableIsland(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            DoableFrogMascot(
-                                mood = FrogMood.EMPATHETIC,
+                            KokinaMascot(
+                                mood = KokinaMood.EMPATHETIC,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -253,8 +278,8 @@ fun DoableIsland(
 
                     banner is IslandBanner.OffDayActivated -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            DoableFrogMascot(
-                                mood = FrogMood.SLEEPY,
+                            KokinaMascot(
+                                mood = KokinaMood.SLEEPY,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))

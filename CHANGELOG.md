@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.1 — 2026-12-09
+On ikinci sürüm (`versionCode = 13`, `versionName = "1.1"`). Mevcut `v1.0` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Üst Bar Sadeleştirmesi & Tıklanabilir Günlük Enerji Barı**: `HomeScreen` üst barındaki Performans çubuk grafiği ikonu kaldırıldı; üst bar sol tarafta `52.dp` `KokinaMascot`, sağ tarafta yalnızca `Off-Day` kapsülü ve `Ayarlar` çark ikonuyla sadeleşti. Sekmelerin hemen üstündeki `DailyEnergyBar` sağ ucuna `KokinaIcons.ChevronRight` eklendi ve zarif dokunsal basılma tepkisi (`2.dp` basılma derinliği + `0.988x` ölçek + haptik) kazandırıldı.
+- **LITTLE Çekirdek & LTPO Dostu Sıfır Takılmalı UI**:
+  - `HorizontalPager` kaydırma ofsetleri (`pagePositionProvider`, `swipeProgressProvider`) Composition fazından çıkarılıp `Modifier.graphicsLayer`, `Canvas` DrawScope ve `snapshotFlow` içine taşındı (sekme kaydırırken sıfır Recomposition).
+  - `KokinaMascot` göz kırpma animasyonu sonsuz `rememberInfiniteTransition` döngüsünden `3–5 sn` rastgele aralıklarla tetiklenip duran `Animatable` akışına geçirildi; `ON_STOP` ile arka planda tüm animasyon coroutine'leri durdurulur ve `Path` nesneleri `remember` + `.reset()` ile yeniden kullanılarak sıfır GC çöpü üretir.
+- **Düşük Öncelikli Arka Plan Senkronizasyonu & R8 Kuralları**: `BackgroundSyncDispatcher` (`Process.THREAD_PRIORITY_BACKGROUND`) ile Supabase WebSocket, JSON birleştirme (`KokinaSyncMerger`) ve arka plan Room yazma işleri verimlilik çekirdeklerine yönlendirildi; [proguard-rules.pro](proguard-rules.pro) içinde Kotlinx Serialization ve Room için tam R8 `-keep` kuralları doğrulandı.
+
 ## v1.0 — 2026-12-08
 Kararlı v1.0 sürümü (`versionCode = 12`, `versionName = "1.0"`). Mevcut v0.9.1 kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

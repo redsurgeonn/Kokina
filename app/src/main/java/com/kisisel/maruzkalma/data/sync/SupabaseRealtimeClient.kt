@@ -5,7 +5,6 @@ import com.kisisel.maruzkalma.domain.sync.SupabaseCodec
 import com.kisisel.maruzkalma.domain.sync.SupabaseSyncEnvelope
 import com.kisisel.maruzkalma.domain.sync.SupabaseUrlNormalizer
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -34,12 +33,13 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class SupabaseRealtimeClient(
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(BackgroundSyncDispatcher.createOkHttpDispatcher())
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + BackgroundSyncDispatcher.dispatcher)
     private val refCounter = AtomicLong(1L)
 
     private val _connectionState = MutableStateFlow(RealtimeConnectionState.DISCONNECTED)

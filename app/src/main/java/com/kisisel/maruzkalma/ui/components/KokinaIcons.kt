@@ -292,4 +292,25 @@ object KokinaIcons {
             }
         }.build()
     }
+
+    val ChevronRight: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "KokinaChevronRight",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = tintBrush,
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9.0f, 6.0f)
+                lineTo(15.0f, 12.0f)
+                lineTo(9.0f, 18.0f)
+            }
+        }.build()
+    }
 }

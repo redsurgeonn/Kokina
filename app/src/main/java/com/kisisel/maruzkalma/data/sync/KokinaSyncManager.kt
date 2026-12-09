@@ -19,7 +19,6 @@ import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
 import com.kisisel.maruzkalma.domain.sync.SyncResult
 import com.kisisel.maruzkalma.widget.WidgetUpdater
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -27,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.Instant
 
 class KokinaSyncManager(
@@ -37,7 +37,7 @@ class KokinaSyncManager(
     private val supabaseClient: SupabaseSyncClient = SupabaseSyncClient(),
     private val realtimeClient: SupabaseRealtimeClient = SupabaseRealtimeClient()
 ) {
-    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncScope = CoroutineScope(SupervisorJob() + BackgroundSyncDispatcher.dispatcher)
     private val mutex = Mutex()
     private var debounceJob: Job? = null
 
@@ -79,11 +79,11 @@ class KokinaSyncManager(
     suspend fun connectSupabaseAndSync(
         email: String,
         password: String
-    ): SyncResult {
+    ): SyncResult = withContext(BackgroundSyncDispatcher.dispatcher) {
         val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
         val publishableKey = SupabaseConstants.PUBLISHABLE_KEY
         if (email.isBlank() || password.isBlank()) {
-            return SyncResult.Failure("E-posta ve şifre gereklidir.")
+            return@withContext SyncResult.Failure("E-posta ve şifre gereklidir.")
         }
 
         val deviceId = preferencesRepository.getOrCreateDeviceId()
@@ -97,7 +97,7 @@ class KokinaSyncManager(
         val session = authResult.getOrElse { err ->
             val msg = err.message ?: "Giriş başarısız."
             preferencesRepository.updateSupabaseStatus(msg)
-            return SyncResult.Failure(msg)
+            return@withContext SyncResult.Failure(msg)
         }
 
         val updatedConfig = SupabaseConfig(
@@ -116,7 +116,7 @@ class KokinaSyncManager(
 
         val syncRes = syncSupabaseInternal(silent = false)
         startRealtimeIfConfigured()
-        return syncRes
+        return@withContext syncRes
     }
 
     suspend fun signOutSupabase() {
@@ -127,16 +127,17 @@ class KokinaSyncManager(
         )
     }
 
-    suspend fun syncNow(silent: Boolean = false): SyncResult {
-        val prefs = preferencesRepository.getPreferencesOnce()
-        if (prefs.supabaseConfig.isAuthenticated) {
-            return syncSupabaseInternal(silent = silent)
+    suspend fun syncNow(silent: Boolean = false): SyncResult =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            val prefs = preferencesRepository.getPreferencesOnce()
+            if (prefs.supabaseConfig.isAuthenticated) {
+                return@withContext syncSupabaseInternal(silent = silent)
+            }
+            if (prefs.syncConfig.token.isNotBlank()) {
+                return@withContext syncGistInternal(silent = silent)
+            }
+            SyncResult.NotConfigured
         }
-        if (prefs.syncConfig.token.isNotBlank()) {
-            return syncGistInternal(silent = silent)
-        }
-        return SyncResult.NotConfigured
-    }
 
     private suspend fun startRealtimeIfConfigured() {
         val config = ensureFreshSupabaseConfig() ?: return
@@ -155,21 +156,24 @@ class KokinaSyncManager(
         )
     }
 
-    private suspend fun handleRealtimeRemoteEnvelope(remoteEnvelope: SupabaseSyncEnvelope) = mutex.withLock {
-        val now = System.currentTimeMillis()
-        val localPayload = buildLocalPayload(now)
-        val merged = KokinaSyncMerger.merge(
-            local = localPayload,
-            remote = remoteEnvelope.payload,
-            nowMillis = now
-        )
-        applyMergedPayloadLocally(merged)
-        preferencesRepository.updateSupabaseStatus(
-            statusMessage = "Anlık güncelleme alındı (${merged.tasks.size} görev).",
-            syncedAtMillis = now
-        )
-        WidgetUpdater.refreshAll(appContext)
-    }
+    private suspend fun handleRealtimeRemoteEnvelope(remoteEnvelope: SupabaseSyncEnvelope) =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            mutex.withLock {
+                val now = System.currentTimeMillis()
+                val localPayload = buildLocalPayload(now)
+                val merged = KokinaSyncMerger.merge(
+                    local = localPayload,
+                    remote = remoteEnvelope.payload,
+                    nowMillis = now
+                )
+                applyMergedPayloadLocally(merged)
+                preferencesRepository.updateSupabaseStatus(
+                    statusMessage = "Anlık güncelleme alındı (${merged.tasks.size} görev).",
+                    syncedAtMillis = now
+                )
+                WidgetUpdater.refreshAll(appContext)
+            }
+        }
 
     private suspend fun ensureFreshSupabaseConfig(): SupabaseConfig? {
         val raw = preferencesRepository.getPreferencesOnce().supabaseConfig
@@ -379,28 +383,29 @@ class KokinaSyncManager(
         )
     }
 
-    private suspend fun applyMergedPayloadLocally(merged: KokinaSyncPayload) {
-        val taskEntities = merged.tasks.map { it.toEntity() }
-        val logEntities = merged.taskLogs.map { it.toEntity() }
+    private suspend fun applyMergedPayloadLocally(merged: KokinaSyncPayload) =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            val taskEntities = merged.tasks.map { it.toEntity() }
+            val logEntities = merged.taskLogs.map { it.toEntity() }
 
-        database.withTransaction {
-            val taskDao = database.taskDao()
-            val taskLogDao = database.taskLogDao()
-            taskLogDao.deleteAllForRestore()
-            taskDao.deleteAllForRestore()
-            if (taskEntities.isNotEmpty()) {
-                taskDao.insertAll(taskEntities)
+            database.withTransaction {
+                val taskDao = database.taskDao()
+                val taskLogDao = database.taskLogDao()
+                taskLogDao.deleteAllForRestore()
+                taskDao.deleteAllForRestore()
+                if (taskEntities.isNotEmpty()) {
+                    taskDao.insertAll(taskEntities)
+                }
+                if (logEntities.isNotEmpty()) {
+                    taskLogDao.insertAll(logEntities)
+                }
             }
-            if (logEntities.isNotEmpty()) {
-                taskLogDao.insertAll(logEntities)
-            }
+
+            preferencesRepository.applyMergedSyncState(
+                prefsDto = merged.preferences,
+                pendingEvaluations = merged.pendingEvaluations,
+                itemUpdatedAtMillis = merged.itemUpdatedAtMillis,
+                deletedTaskIds = merged.deletedTaskIds
+            )
         }
-
-        preferencesRepository.applyMergedSyncState(
-            prefsDto = merged.preferences,
-            pendingEvaluations = merged.pendingEvaluations,
-            itemUpdatedAtMillis = merged.itemUpdatedAtMillis,
-            deletedTaskIds = merged.deletedTaskIds
-        )
-    }
 }

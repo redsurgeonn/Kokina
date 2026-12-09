@@ -13,13 +13,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -59,13 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
@@ -178,10 +183,13 @@ fun HomeScreen(
         }
     }
 
-    // Sürekli sekme konumu (0f = Görevler, 1f = Rutinler, 2f = Odak)
-    val pagePosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
-    // Odak sekmesine (2) kayarken FAB akıcı ölçekle gizlenir
-    val fabScale = (1f - (pagePosition - 1f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    // Deferred state read: Composition fazında pagerState.currentPageOffsetFraction okunmaz.
+    val pagePositionProvider = remember(pagerState) {
+        { (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f) }
+    }
+    val swipeProgressProvider = remember(pagerState) {
+        { pagerState.currentPageOffsetFraction }
+    }
 
     Box(
         modifier = Modifier
@@ -217,7 +225,7 @@ fun HomeScreen(
                                         indication = null
                                     ) { frogCheer = true },
                                 eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
-                                swipeProgress = pagerState.currentPageOffsetFraction,
+                                swipeProgressProvider = swipeProgressProvider,
                                 activeTabIndex = pagerState.currentPage
                             )
                         }
@@ -269,15 +277,6 @@ fun HomeScreen(
                             }
                         }
 
-                        IconButton(onClick = onNavigateToPerformance) {
-                            Icon(
-                                imageVector = KokinaIcons.BarChart,
-                                contentDescription = "Performans",
-                                tint = semantic.amberFill,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
                         IconButton(onClick = onNavigateToSettings) {
                             Icon(
                                 imageVector = KokinaIcons.SettingsGear,
@@ -293,30 +292,31 @@ fun HomeScreen(
                 )
             },
             floatingActionButton = {
-                if (fabScale > 0.04f) {
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = fabScale
-                            scaleY = fabScale
-                            alpha = fabScale
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val pos = pagePositionProvider()
+                        val s = (1f - (pos - 1f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = s
+                    }
+                ) {
+                    TactileFab(
+                        onClick = {
+                            if (pagerState.currentPage == 2) return@TactileFab
+                            val defaultType = if (pagerState.currentPage == 1) {
+                                TaskType.DAILY_ROUTINE
+                            } else {
+                                TaskType.ONE_TIME
+                            }
+                            viewModel.openCreateTaskEditor(defaultType)
                         }
                     ) {
-                        TactileFab(
-                            onClick = {
-                                val defaultType = if (pagerState.currentPage == 1) {
-                                    TaskType.DAILY_ROUTINE
-                                } else {
-                                    TaskType.ONE_TIME
-                                }
-                                viewModel.openCreateTaskEditor(defaultType)
-                            }
-                        ) {
-                            Icon(
-                                imageVector = KokinaIcons.Add,
-                                contentDescription = "Yeni ekle",
-                                tint = semantic.onAmber
-                            )
-                        }
+                        Icon(
+                            imageVector = KokinaIcons.Add,
+                            contentDescription = "Yeni ekle",
+                            tint = semantic.onAmber
+                        )
                     }
                 }
             },
@@ -327,7 +327,7 @@ fun HomeScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                // Günlük Enerji Barı (sekmelerin hemen üstünde)
+                // Günlük Enerji Barı (sekmelerin hemen üstünde — Performans ekranına açılır)
                 DailyEnergyBar(
                     todayScore = state.todayScore,
                     dailyScoreTarget = state.dailyScoreTarget,
@@ -337,9 +337,10 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
 
-                // 3 Sekmeli Akıcı Dokunsal Sekme Çubuğu
+                // 3 Sekmeli Akıcı Dokunsal Sekme Çubuğu (deferred DrawScope, sıfır recomposition)
                 FluidThreeTabBar(
-                    pagePosition = pagePosition,
+                    pagePositionProvider = pagePositionProvider,
+                    settledPage = pagerState.currentPage,
                     onSelectPage = { target ->
                         coroutineScope.launch {
                             pagerState.animateScrollToPage(
@@ -383,14 +384,13 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) { page ->
-                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                        .absoluteValue
-                        .coerceIn(0f, 1f)
-
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
+                                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                                    .absoluteValue
+                                    .coerceIn(0f, 1f)
                                 val depthScale = lerp(1f, 0.96f, pageOffset)
                                 scaleX = depthScale
                                 scaleY = depthScale
@@ -552,8 +552,19 @@ private fun DailyEnergyBar(
     val barShape = RoundedCornerShape(14.dp)
     val borderColor = if (isCompleted) barEdgeColor else tactile.cardBorder
     val edgeColor = if (isCompleted) barEdgeColor else tactile.cardEdge
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressOffset = if (isPressed) 2.dp else 0.dp
+    val bottomPadding = if (isPressed) 1.dp else 3.5.dp
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.graphicsLayer {
+            val s = if (isPressed) 0.988f else 1f
+            scaleX = s
+            scaleY = s
+        }
+    ) {
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -564,28 +575,40 @@ private fun DailyEnergyBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 3.5.dp)
+                .padding(bottom = bottomPadding)
+                .offset(y = pressOffset)
                 .clip(barShape)
                 .background(tactile.cardBackground)
                 .border(1.5.dp, borderColor, barShape)
-                .clickable(onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onClick()
+                    }
+                )
         ) {
             if (animatedProgress > 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                ) {
+                Box(modifier = Modifier.matchParentSize()) {
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(animatedProgress)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedProgress
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                            }
                             .background(barFillColor.copy(alpha = if (tactile.isDark) 0.24f else 0.22f))
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .fillMaxWidth(animatedProgress)
+                            .fillMaxWidth()
                             .height(3.5.dp)
+                            .graphicsLayer {
+                                scaleX = animatedProgress
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                            }
                             .background(barFillColor)
                     )
                 }
@@ -641,6 +664,12 @@ private fun DailyEnergyBar(
                             color = tactile.onSurfaceVariant
                         )
                     }
+                    Icon(
+                        imageVector = KokinaIcons.ChevronRight,
+                        contentDescription = "Performans detaylarını aç",
+                        tint = if (isCompleted) semantic.routinesFill else tactile.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
@@ -649,32 +678,16 @@ private fun DailyEnergyBar(
 
 @Composable
 private fun FluidThreeTabBar(
-    pagePosition: Float,
+    pagePositionProvider: () -> Float,
+    settledPage: Int,
     onSelectPage: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
     val semantic = LocalSemanticColors.current
     val containerShape = RoundedCornerShape(16.dp)
-    val pillShape = RoundedCornerShape(12.dp)
 
-    val pillFill = if (pagePosition <= 1f) {
-        lerp(semantic.tasksFill, semantic.routinesFill, pagePosition)
-    } else {
-        lerp(semantic.routinesFill, semantic.amberFill, pagePosition - 1f)
-    }
-    val pillEdge = if (pagePosition <= 1f) {
-        lerp(semantic.tasksEdge, semantic.routinesEdge, pagePosition)
-    } else {
-        lerp(semantic.routinesEdge, semantic.amberEdge, pagePosition - 1f)
-    }
-    val pillOnColor = if (pagePosition <= 1f) {
-        lerp(semantic.onTasks, semantic.onRoutines, pagePosition)
-    } else {
-        lerp(semantic.onRoutines, semantic.onAmber, pagePosition - 1f)
-    }
-
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .height(48.dp)
             .clip(containerShape)
@@ -682,42 +695,62 @@ private fun FluidThreeTabBar(
             .border(1.5.dp, tactile.cardBorder, containerShape)
             .padding(4.dp)
     ) {
-        val segmentWidth = maxWidth / 3f
+        // Kayan 3D dokunsal kapsül tamamen DrawScope içinde çizilir (sıfır Recomposition)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pos = pagePositionProvider().coerceIn(0f, 2f)
+            val pillFill = if (pos <= 1f) {
+                lerp(semantic.tasksFill, semantic.routinesFill, pos)
+            } else {
+                lerp(semantic.routinesFill, semantic.amberFill, pos - 1f)
+            }
+            val pillEdge = if (pos <= 1f) {
+                lerp(semantic.tasksEdge, semantic.routinesEdge, pos)
+            } else {
+                lerp(semantic.routinesEdge, semantic.amberEdge, pos - 1f)
+            }
 
-        // Kayan 3D dokunsal kapsül
-        Box(
-            modifier = Modifier
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .offset {
-                    IntOffset(
-                        x = (pagePosition * segmentWidth.toPx()).roundToInt(),
-                        y = 0
-                    )
-                }
-        ) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(top = 3.5.dp)
-                    .clip(pillShape)
-                    .background(pillEdge)
+            val segW = size.width / 3f
+            val pillX = pos * segW
+            val edgeDepthPx = 3.5.dp.toPx()
+            val radiusPx = 12.dp.toPx()
+            val corner = CornerRadius(radiusPx, radiusPx)
+            val pillH = (size.height - edgeDepthPx).coerceAtLeast(1f)
+
+            drawRoundRect(
+                color = pillEdge,
+                topLeft = Offset(pillX, edgeDepthPx),
+                size = Size(segW, pillH),
+                cornerRadius = corner
             )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(bottom = 3.5.dp)
-                    .clip(pillShape)
-                    .background(pillFill)
-                    .border(1.5.dp, pillEdge, pillShape)
+            drawRoundRect(
+                color = pillFill,
+                topLeft = Offset(pillX, 0f),
+                size = Size(segW, pillH),
+                cornerRadius = corner
+            )
+            drawRoundRect(
+                color = pillEdge,
+                topLeft = Offset(pillX, 0f),
+                size = Size(segW, pillH),
+                cornerRadius = corner,
+                style = Stroke(width = 1.5.dp.toPx())
             )
         }
 
         // 3 Sekme Etiketi
         Row(modifier = Modifier.fillMaxSize()) {
             HomeTab.entries.forEachIndexed { index, tab ->
-                val proximity = (1f - (pagePosition - index).absoluteValue).coerceIn(0f, 1f)
-                val labelColor = lerp(tactile.onSurfaceVariant, pillOnColor, proximity)
+                val isSelected = settledPage == index
+                val selectedOnColor = when (index) {
+                    0 -> semantic.onTasks
+                    1 -> semantic.onRoutines
+                    else -> semantic.onAmber
+                }
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) selectedOnColor else tactile.onSurfaceVariant,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "tab_label_color_$index"
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -732,7 +765,7 @@ private fun FluidThreeTabBar(
                     Text(
                         text = tab.labelTr,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (proximity > 0.5f) FontWeight.Bold else FontWeight.SemiBold,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                         color = labelColor
                     )
                 }

@@ -1,17 +1,18 @@
 package com.kisisel.maruzkalma.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -24,12 +25,21 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.random.Random
 
 enum class KokinaMood {
     CALM,
@@ -45,15 +55,19 @@ enum class KokinaMood {
  * altta sade kavisli gülümseme, alt merkezden inen zümrüt sap ve papyon şeklinde simetrik
  * iki keskin geometrik Kokina yaprağı (#2EB872).
  *
- * @param eyeOrbitDegreesProvider Canvas draw aşamasında okunan sürekli açı (derece).
- * 0f ve 360f değerlerinde göz bebekleri doğal bakış konumuna birebir oturur.
+ * LTPO & LITTLE çekirdek dostu tasarım:
+ * - Boşta sıfır kare çizimi: göz kırpma yalnızca 3–5 sn aralıklarla tetiklenir, bitince tamamen durur.
+ * - Uygulama arka plana inince (`ON_STOP`) tüm animasyon coroutine'leri durur.
+ * - `swipeProgressProvider` ve `eyeOrbitDegreesProvider` yalnızca DrawScope / snapshotFlow içinde okunur
+ *   (sekme kaydırırken sıfır Recomposition).
+ * - Tüm `Path` nesneleri `remember` ile önbelleğe alınıp kare başında `.reset()` edilir (sıfır GC çöpü).
  */
 @Composable
 fun KokinaMascot(
     mood: KokinaMood,
     modifier: Modifier = Modifier,
     eyeOrbitDegreesProvider: () -> Float = { 0f },
-    swipeProgress: Float = 0f,
+    swipeProgressProvider: () -> Float = { 0f },
     activeTabIndex: Int = 0
 ) {
     // Off-Day kapalıyken Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
@@ -63,43 +77,70 @@ fun KokinaMascot(
         mood
     }
 
-    val boundedSwipe = swipeProgress.coerceIn(-1f, 1f)
+    var isForeground by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { isForeground = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isForeground = false }
 
-    // Gövde salınımı (±12° rotasyon) + ikincil yaylı yaprak ataleti + yatay göz takibi
-    val bodyTiltDeg by animateFloatAsState(
-        targetValue = boundedSwipe * 12f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-        label = "kokina_body_tilt"
-    )
-    val leafSwingDeg by animateFloatAsState(
-        targetValue = -boundedSwipe * 18f,
-        animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessLow),
-        label = "kokina_leaf_inertia"
-    )
-    val eyeSwipeUnits by animateFloatAsState(
-        targetValue = boundedSwipe * 3.6f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow),
-        label = "kokina_eye_track"
-    )
+    val bodyTiltAnim = remember { Animatable(0f) }
+    val leafSwingAnim = remember { Animatable(0f) }
+    val eyeSwipeAnim = remember { Animatable(0f) }
+    val blinkAnim = remember { Animatable(0f) }
 
-    // VSYNC senkron göz kırpma (Choreographer frame clock, manuel delay yok).
-    val blinkTransition = rememberInfiniteTransition(label = "kokina_blink")
-    val blinkState = blinkTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 4600
-                0f at 0 using LinearEasing
-                0f at 4300 using LinearEasing
-                1f at 4450 using LinearEasing
-                0f at 4600 using LinearEasing
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "kokina_blink_value"
-    )
+    // Kaydırma ofsetini Composition fazına sızdırmadan DrawScope'a aktaran yay fiziği
+    LaunchedEffect(isForeground) {
+        if (!isForeground) {
+            bodyTiltAnim.snapTo(0f)
+            leafSwingAnim.snapTo(0f)
+            eyeSwipeAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        snapshotFlow { swipeProgressProvider().coerceIn(-1f, 1f) }
+            .distinctUntilChanged()
+            .collectLatest { boundedSwipe ->
+                coroutineScope {
+                    launch {
+                        bodyTiltAnim.animateTo(
+                            targetValue = boundedSwipe * 12f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
+                        )
+                    }
+                    launch {
+                        leafSwingAnim.animateTo(
+                            targetValue = -boundedSwipe * 18f,
+                            animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessLow)
+                        )
+                    }
+                    launch {
+                        eyeSwipeAnim.animateTo(
+                            targetValue = boundedSwipe * 3.6f,
+                            animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+            }
+    }
+
     val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
+
+    // LTPO uyumlu göz kırpma: 3–5 sn rastgele aralıklarla bir kez kırpar, sonra tamamen uyur.
+    LaunchedEffect(canBlink, isForeground) {
+        if (!canBlink || !isForeground) {
+            blinkAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            delay(Random.nextLong(3_000L, 5_001L))
+            blinkAnim.animateTo(1f, tween(durationMillis = 130, easing = FastOutSlowInEasing))
+            blinkAnim.animateTo(0f, tween(durationMillis = 130, easing = FastOutSlowInEasing))
+        }
+    }
+
+    // Sıfır bellek çöpü için önbellekli Path örnekleri
+    val leftLeafPath = remember { Path() }
+    val rightLeafPath = remember { Path() }
+    val eyeArcPath = remember { Path() }
+    val eyeClipPath = remember { Path() }
+    val mouthPath = remember { Path() }
 
     val isRotten = effectiveMood == KokinaMood.ROTTEN
     val berryColor = if (isRotten) Color(0xFF7A3535) else Color(0xFFDC2626)
@@ -115,8 +156,12 @@ fun KokinaMascot(
 
         fun px(v: Float) = v * s
 
-        val blink = if (canBlink) blinkState.value else 0f
+        val bodyTiltDeg = bodyTiltAnim.value
+        val leafSwingDeg = leafSwingAnim.value
+        val eyeSwipeUnits = eyeSwipeAnim.value
+        val blink = if (canBlink) blinkAnim.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
+
         val berryCenter = Offset(px(50f), px(42f))
         val leafPivot = Offset(px(50f), px(78f))
 
@@ -130,45 +175,45 @@ fun KokinaMascot(
                 cap = StrokeCap.Round
             )
 
-            val leftLeaf = Path().apply {
-                moveTo(px(50f), px(82.5f))
-                lineTo(px(40f), px(75.5f))
-                lineTo(px(36f), px(79.5f))
-                lineTo(px(27f), px(76.5f))
-                lineTo(px(25f), px(81.0f))
-                lineTo(px(16f), px(84.0f))
-                lineTo(px(25f), px(87.0f))
-                lineTo(px(27f), px(91.5f))
-                lineTo(px(36f), px(88.5f))
-                lineTo(px(40f), px(92.5f))
-                lineTo(px(50f), px(85.5f))
-                close()
-            }
-            val rightLeaf = Path().apply {
-                moveTo(px(50f), px(82.5f))
-                lineTo(px(60f), px(75.5f))
-                lineTo(px(64f), px(79.5f))
-                lineTo(px(73f), px(76.5f))
-                lineTo(px(75f), px(81.0f))
-                lineTo(px(84f), px(84.0f))
-                lineTo(px(75f), px(87.0f))
-                lineTo(px(73f), px(91.5f))
-                lineTo(px(64f), px(88.5f))
-                lineTo(px(60f), px(92.5f))
-                lineTo(px(50f), px(85.5f))
-                close()
-            }
+            leftLeafPath.reset()
+            leftLeafPath.moveTo(px(50f), px(82.5f))
+            leftLeafPath.lineTo(px(40f), px(75.5f))
+            leftLeafPath.lineTo(px(36f), px(79.5f))
+            leftLeafPath.lineTo(px(27f), px(76.5f))
+            leftLeafPath.lineTo(px(25f), px(81.0f))
+            leftLeafPath.lineTo(px(16f), px(84.0f))
+            leftLeafPath.lineTo(px(25f), px(87.0f))
+            leftLeafPath.lineTo(px(27f), px(91.5f))
+            leftLeafPath.lineTo(px(36f), px(88.5f))
+            leftLeafPath.lineTo(px(40f), px(92.5f))
+            leftLeafPath.lineTo(px(50f), px(85.5f))
+            leftLeafPath.close()
+
+            rightLeafPath.reset()
+            rightLeafPath.moveTo(px(50f), px(82.5f))
+            rightLeafPath.lineTo(px(60f), px(75.5f))
+            rightLeafPath.lineTo(px(64f), px(79.5f))
+            rightLeafPath.lineTo(px(73f), px(76.5f))
+            rightLeafPath.lineTo(px(75f), px(81.0f))
+            rightLeafPath.lineTo(px(84f), px(84.0f))
+            rightLeafPath.lineTo(px(75f), px(87.0f))
+            rightLeafPath.lineTo(px(73f), px(91.5f))
+            rightLeafPath.lineTo(px(64f), px(88.5f))
+            rightLeafPath.lineTo(px(60f), px(92.5f))
+            rightLeafPath.lineTo(px(50f), px(85.5f))
+            rightLeafPath.close()
+
             if (isRotten) {
                 val rottenPivot = Offset(px(50f), px(84f))
                 rotate(degrees = -14f, pivot = rottenPivot) {
-                    drawPath(path = leftLeaf, color = leafColor)
+                    drawPath(path = leftLeafPath, color = leafColor)
                 }
                 rotate(degrees = 14f, pivot = rottenPivot) {
-                    drawPath(path = rightLeaf, color = leafColor)
+                    drawPath(path = rightLeafPath, color = leafColor)
                 }
             } else {
-                drawPath(path = leftLeaf, color = leafColor)
-                drawPath(path = rightLeaf, color = leafColor)
+                drawPath(path = leftLeafPath, color = leafColor)
+                drawPath(path = rightLeafPath, color = leafColor)
             }
         }
 
@@ -208,13 +253,18 @@ fun KokinaMascot(
 
                 when (effectiveMood) {
                     KokinaMood.PROUD -> {
-                        listOf(leftEyeCenter, rightEyeCenter).forEach { center ->
-                            val arcPath = Path().apply {
-                                moveTo(center.x - px(4.8f), center.y + px(1.5f))
-                                quadraticTo(center.x, center.y - px(4.6f), center.x + px(4.8f), center.y + px(1.5f))
-                            }
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(center.x - px(4.8f), center.y + px(1.5f))
+                            eyeArcPath.quadraticTo(
+                                center.x,
+                                center.y - px(4.6f),
+                                center.x + px(4.8f),
+                                center.y + px(1.5f)
+                            )
                             drawPath(
-                                path = arcPath,
+                                path = eyeArcPath,
                                 color = inkBlack,
                                 style = Stroke(width = px(2.8f), cap = StrokeCap.Round)
                             )
@@ -222,7 +272,8 @@ fun KokinaMascot(
                     }
 
                     KokinaMood.SLEEPY -> {
-                        listOf(leftEyeCenter, rightEyeCenter).forEach { center ->
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                             drawCircle(
                                 color = inkBlack,
                                 radius = px(3.4f),
@@ -240,17 +291,17 @@ fun KokinaMascot(
                     }
 
                     KokinaMood.ROTTEN -> {
-                        listOf(leftEyeCenter, rightEyeCenter).forEachIndexed { idx, center ->
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                             val offsetDx = if (idx == 0) px(-1.2f) else px(1.4f)
                             drawCircle(
                                 color = inkBlack,
                                 radius = px(3.1f),
                                 center = Offset(center.x + offsetDx, center.y + px(2.4f))
                             )
-                            val clip = Path().apply {
-                                addOval(Rect(center = center, radius = innerEyeRadius))
-                            }
-                            clipPath(clip, ClipOp.Intersect) {
+                            eyeClipPath.reset()
+                            eyeClipPath.addOval(Rect(center = center, radius = innerEyeRadius))
+                            clipPath(eyeClipPath, ClipOp.Intersect) {
                                 val lidTilt = if (idx == 0) -10f else 10f
                                 rotate(degrees = lidTilt, pivot = center) {
                                     drawRect(
@@ -296,7 +347,8 @@ fun KokinaMascot(
                         val dx = (radius * cos(angle) + px(eyeSwipeUnits)).coerceIn(-px(3.9f), px(3.9f))
                         val dy = radius * sin(angle)
 
-                        listOf(leftEyeCenter, rightEyeCenter).forEach { center ->
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                             val pupilCenter = Offset(center.x + dx, center.y + dy)
                             drawCircle(color = inkBlack, radius = pupilRadius, center = pupilCenter)
                             drawCircle(
@@ -307,8 +359,9 @@ fun KokinaMascot(
                         }
 
                         if (effectiveMood == KokinaMood.FOCUSED) {
-                            listOf(leftEyeCenter, rightEyeCenter).forEachIndexed { index, center ->
-                                val tilt = if (index == 0) px(0.7f) else px(-0.7f)
+                            for (idx in 0..1) {
+                                val center = if (idx == 0) leftEyeCenter else rightEyeCenter
+                                val tilt = if (idx == 0) px(0.7f) else px(-0.7f)
                                 drawLine(
                                     color = inkBlack,
                                     start = Offset(center.x - px(6.5f), center.y - px(4.4f) - tilt),
@@ -320,11 +373,11 @@ fun KokinaMascot(
                         }
 
                         if (blink > 0.001f) {
-                            listOf(leftEyeCenter, rightEyeCenter).forEach { center ->
-                                val clip = Path().apply {
-                                    addOval(Rect(center = center, radius = innerEyeRadius))
-                                }
-                                clipPath(clip, ClipOp.Intersect) {
+                            for (idx in 0..1) {
+                                val center = if (idx == 0) leftEyeCenter else rightEyeCenter
+                                eyeClipPath.reset()
+                                eyeClipPath.addOval(Rect(center = center, radius = innerEyeRadius))
+                                clipPath(eyeClipPath, ClipOp.Intersect) {
                                     drawRect(
                                         color = inkBlack,
                                         topLeft = Offset(center.x - innerEyeRadius, center.y - innerEyeRadius),
@@ -336,32 +389,31 @@ fun KokinaMascot(
                     }
                 }
 
-                val mouthPath = Path().apply {
-                    when (effectiveMood) {
-                        KokinaMood.FOCUSED -> {
-                            moveTo(px(46f), px(57.5f))
-                            lineTo(px(54f), px(57.5f))
-                        }
-                        KokinaMood.EMPATHETIC -> {
-                            moveTo(px(45.5f), px(57.5f))
-                            quadraticTo(px(50f), px(59.8f), px(54.5f), px(57.5f))
-                        }
-                        KokinaMood.PROUD -> {
-                            moveTo(px(44f), px(55.5f))
-                            quadraticTo(px(50f), px(62.5f), px(56f), px(55.5f))
-                        }
-                        KokinaMood.ROTTEN -> {
-                            moveTo(px(43.5f), px(61.5f))
-                            cubicTo(
-                                px(46.5f), px(56.5f),
-                                px(53.5f), px(56.5f),
-                                px(56.5f), px(61.5f)
-                            )
-                        }
-                        else -> {
-                            moveTo(px(45f), px(56.5f))
-                            quadraticTo(px(50f), px(61.5f), px(55f), px(56.5f))
-                        }
+                mouthPath.reset()
+                when (effectiveMood) {
+                    KokinaMood.FOCUSED -> {
+                        mouthPath.moveTo(px(46f), px(57.5f))
+                        mouthPath.lineTo(px(54f), px(57.5f))
+                    }
+                    KokinaMood.EMPATHETIC -> {
+                        mouthPath.moveTo(px(45.5f), px(57.5f))
+                        mouthPath.quadraticTo(px(50f), px(59.8f), px(54.5f), px(57.5f))
+                    }
+                    KokinaMood.PROUD -> {
+                        mouthPath.moveTo(px(44f), px(55.5f))
+                        mouthPath.quadraticTo(px(50f), px(62.5f), px(56f), px(55.5f))
+                    }
+                    KokinaMood.ROTTEN -> {
+                        mouthPath.moveTo(px(43.5f), px(61.5f))
+                        mouthPath.cubicTo(
+                            px(46.5f), px(56.5f),
+                            px(53.5f), px(56.5f),
+                            px(56.5f), px(61.5f)
+                        )
+                    }
+                    else -> {
+                        mouthPath.moveTo(px(45f), px(56.5f))
+                        mouthPath.quadraticTo(px(50f), px(61.5f), px(55f), px(56.5f))
                     }
                 }
                 drawPath(

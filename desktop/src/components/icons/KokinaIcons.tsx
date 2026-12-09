@@ -334,3 +334,15 @@ export const IconEyeOff: React.FC<KokinaIconProps> = ({ size = 16, color = "curr
     />
   </svg>
 );
+
+export const IconChevronRight: React.FC<KokinaIconProps> = ({ size = 16, color = "currentColor" }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path
+      d="m9 6 6 6-6 6"
+      stroke={color}
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);

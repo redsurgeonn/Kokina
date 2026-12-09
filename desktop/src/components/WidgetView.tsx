@@ -68,14 +68,14 @@ export const WidgetView: React.FC<WidgetViewProps> = ({ taskType }) => {
   };
 
   return (
-    <div
-      data-theme={theme}
-      className="widget-shell"
-      style={{
-        borderColor: accentEdge,
-        boxShadow: `0 3.5px 0 ${accentEdge}`,
-      }}
-    >
+    <div data-theme={theme} className="window-frame">
+      <div
+        className="widget-shell"
+        style={{
+          borderColor: accentEdge,
+          boxShadow: `0 3.5px 0 0 ${accentEdge}`,
+        }}
+      >
       <div
         data-tauri-drag-region={!locked ? true : undefined}
         style={{
@@ -203,6 +203,7 @@ export const WidgetView: React.FC<WidgetViewProps> = ({ taskType }) => {
           })
         )}
       </div>
+    </div>
     </div>
   );
 };

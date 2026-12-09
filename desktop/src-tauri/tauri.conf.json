@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Kokina",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "com.kisisel.kokina.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,7 +23,8 @@
         "skipTaskbar": true,
         "visible": false,
         "alwaysOnTop": true,
-        "transparent": false
+        "transparent": true,
+        "shadow": false
       },
       {
         "label": "widget-tasks",
@@ -36,6 +37,7 @@
         "resizable": true,
         "decorations": false,
         "transparent": true,
+        "shadow": false,
         "skipTaskbar": true,
         "visible": false,
         "alwaysOnTop": false
@@ -51,6 +53,7 @@
         "resizable": true,
         "decorations": false,
         "transparent": true,
+        "shadow": false,
         "skipTaskbar": true,
         "visible": false,
         "alwaysOnTop": false

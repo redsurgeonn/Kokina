@@ -11,8 +11,8 @@ import { KokinaMascot } from "./KokinaMascot";
 import {
   IconBell,
   IconBolt,
-  IconChart,
   IconCheck,
+  IconChevronRight,
   IconEye,
   IconEyeOff,
   IconPin,
@@ -381,7 +381,7 @@ export const PopoverApp: React.FC = () => {
 
   const updateTag = state?.updateCache?.latestReleaseTag ?? "";
   const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
-  const hasUpdate = isNewerVersion(updateTag, "1.0.0") && Boolean(updateUrl);
+  const hasUpdate = isNewerVersion(updateTag, "1.1.0") && Boolean(updateUrl);
 
   const themePalette = useMemo(
     () => ({
@@ -672,8 +672,9 @@ export const PopoverApp: React.FC = () => {
   const isSupabaseAuthed = Boolean(state?.supabaseConfig?.userId && (state?.supabaseConfig?.accessToken || state?.supabaseConfig?.refreshToken));
 
   return (
-    <div data-theme={theme} className="popover-shell">
-      {/* TEMİZ ÜST BAR: SOLDA 48px KokinaMascot, SAĞDA Off-Day · Pin · Performans · Ayarlar */}
+    <div data-theme={theme} className="window-frame">
+    <div className="popover-shell">
+      {/* TEMİZ ÜST BAR: SOLDA 48px KokinaMascot, SAĞDA Off-Day · Pin · Ayarlar */}
       <div
         style={{
           display: "flex",
@@ -720,13 +721,6 @@ export const PopoverApp: React.FC = () => {
             }
           >
             <IconPin size={15} pinned={Boolean(state?.popoverPinned)} />
-          </button>
-          <button
-            className={`icon-btn ${screen === "PERFORMANCE" ? "active" : ""}`}
-            title="Performans"
-            onClick={() => setScreen(screen === "PERFORMANCE" ? "HOME" : "PERFORMANCE")}
-          >
-            <IconChart size={15} color={screen === "PERFORMANCE" ? "var(--on-amber)" : "var(--amber-fill)"} />
           </button>
           <button
             className={`icon-btn ${screen === "SETTINGS" ? "active" : ""}`}
@@ -1248,7 +1242,7 @@ export const PopoverApp: React.FC = () => {
           </button>
 
           <div style={{ fontSize: 11, color: "var(--on-muted)", textAlign: "center" }}>
-            Kokina Windows v1.0.0 • Offline-first
+            Kokina Windows v1.1.0 • Offline-first
           </div>
         </div>
       )}
@@ -1384,6 +1378,7 @@ export const PopoverApp: React.FC = () => {
         />
       )}
     </div>
+    </div>
   );
 };
 
@@ -1407,15 +1402,12 @@ const DailyEnergyBar: React.FC<{
   return (
     <div style={{ padding: "8px 12px 2px" }}>
       <div
+        className="energy-bar-btn"
         onClick={onClick}
+        title="Performans detaylarını aç"
         style={{
-          position: "relative",
-          borderRadius: 12,
-          background: "var(--card)",
           border: `1.5px solid ${borderColor}`,
-          boxShadow: `0 3.5px 0 ${barEdge}`,
-          overflow: "hidden",
-          cursor: "pointer",
+          boxShadow: `0 3.5px 0 0 ${barEdge}`,
         }}
       >
         <div
@@ -1466,6 +1458,10 @@ const DailyEnergyBar: React.FC<{
                 %{percent} • {remaining} kaldı
               </span>
             )}
+            <IconChevronRight
+              size={14}
+              color={isCompleted ? "var(--routines-fill)" : "var(--on-muted)"}
+            />
           </div>
         </div>
       </div>

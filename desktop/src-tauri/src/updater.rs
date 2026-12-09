@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::cmp::Ordering;
 
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/redsurgeonn/Doable/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "1.0.0";
+pub const CURRENT_APP_VERSION: &str = "1.1.0";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;
 
 pub fn parse_version_parts(raw: &str) -> Vec<u32> {
@@ -81,13 +81,13 @@ pub async fn check_github_release(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .user_agent("Kokina-Desktop/1.0")
+        .user_agent("Kokina-Desktop/1.1")
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
     let mut req = client
         .get(LATEST_RELEASE_URL)
-        .header(USER_AGENT, "Kokina-Desktop/1.0")
+        .header(USER_AGENT, "Kokina-Desktop/1.1")
         .header(ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
 

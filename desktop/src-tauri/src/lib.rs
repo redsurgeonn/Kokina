@@ -1793,8 +1793,9 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Popover odak kaybında otomatik gizle (iğneli değilse)
+            // Popover odak kaybında otomatik gizle (iğneli değilse) + DWM çerçeve/köşe kırpmayı kapat
             if let Some(popover) = app.get_webview_window("main-popover") {
+                win_widget::disable_dwm_rounding_and_border(&popover);
                 let h = handle.clone();
                 popover.on_window_event(move |event| {
                     if let WindowEvent::Focused(false) = event {

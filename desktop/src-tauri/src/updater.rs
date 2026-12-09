@@ -81,13 +81,15 @@ pub async fn check_github_release(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        .user_agent("Kokina-Desktop/1.0")
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
     let mut req = client
         .get(LATEST_RELEASE_URL)
+        .header(USER_AGENT, "Kokina-Desktop/1.0")
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, format!("Kokina-Windows/{CURRENT_APP_VERSION}"));
+        .header("X-GitHub-Api-Version", "2022-11-28");
 
     if !cache.release_etag.trim().is_empty() {
         req = req.header(IF_NONE_MATCH, cache.release_etag.trim());
@@ -110,8 +112,29 @@ pub async fn check_github_release(
         });
     }
 
+    if resp.status().as_u16() == 403 {
+        let rate_limited = is_rate_limit_exhausted(
+            resp.headers()
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok()),
+        );
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if rate_limited {
+            eprintln!("[Kokina Updater] GitHub rate limit reached (403): {body}");
+            return Err(
+                "GitHub saatlik kontrol sınırına ulaşıldı, biraz sonra tekrar dene".to_string(),
+            );
+        }
+        eprintln!("[Kokina Updater] GitHub API {status}: {body}");
+        return Err(format!("Güncelleme kontrolü başarısız (HTTP {status})."));
+    }
+
     if !resp.status().is_success() {
-        return Err(format!("Güncelleme kontrolü başarısız (HTTP {}).", resp.status()));
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        eprintln!("[Kokina Updater] GitHub API {status}: {body}");
+        return Err(format!("Güncelleme kontrolü başarısız (HTTP {status})."));
     }
 
     let new_etag = resp
@@ -163,6 +186,12 @@ pub async fn check_github_release(
     })
 }
 
+fn is_rate_limit_exhausted(remaining_header: Option<&str>) -> bool {
+    remaining_header
+        .map(|v| v.trim() == "0")
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +203,13 @@ mod tests {
         assert!(!is_newer_version("v0.9", "0.9"));
         assert!(!is_newer_version("v0.8.9", "0.9"));
         assert_eq!(compare_versions("v0.9.0", "0.9"), Ordering::Equal);
+    }
+
+    #[test]
+    fn rate_limit_header_detection_works() {
+        assert!(is_rate_limit_exhausted(Some("0")));
+        assert!(is_rate_limit_exhausted(Some(" 0 ")));
+        assert!(!is_rate_limit_exhausted(Some("59")));
+        assert!(!is_rate_limit_exhausted(None));
     }
 }

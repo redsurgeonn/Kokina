@@ -54,6 +54,9 @@ interface TaskDao {
     @Query("UPDATE tasks SET isArchived = 1, isWeeklyFocus = 0, updatedAt = :updatedAt WHERE id = :taskId")
     suspend fun archiveTask(taskId: Long, updatedAt: Long)
 
+    @Query("UPDATE tasks SET updatedAt = :updatedAt WHERE id = :taskId")
+    suspend fun touchUpdatedAt(taskId: Long, updatedAt: Long): Int
+
     @Query(
         """
         UPDATE tasks

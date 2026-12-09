@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.2 — 2026-12-09
+On üçüncü sürüm (`versionCode = 14`, `versionName = "1.2"`). Mevcut `v1.1` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Kokina Repo Hizalaması & Limitsiz Güncelleme Kontrolü**: `GitHubUpdateChecker` depo adresi `redsurgeonn/Kokina` olarak güncellendi (`User-Agent: Kokina-Android/1.2`). GitHub API 403/429 (rate-limit) yanıtlarında `https://github.com/redsurgeonn/Kokina/releases/latest` adresine yönlendirmesiz `HEAD` isteğiyle `Location` başlığından son sürüm etiketi okunur.
+- **Çapraz Cihaz Kör Değerlendirme Senkronu & Ön Plana Dönüş Çekimi**:
+  - Uygulama ön plana döndüğünde (`ON_RESUME`) 4 saniyelik debounce ile otomatik hızlı Supabase çekimi yapılır.
+  - `KokinaSyncMerger` ve `HomeViewModel`, başka cihazda tamamlanıp henüz çıkış puanı verilmemiş görevler için veriye dayalı kör değerlendirme tetikleyicisi sunar; puanlı kayıtların `null`'a dönmesini engelleyen LWW/`evalKey` yankı koruması ve başka cihazdan puan indiğinde açık modalın otomatik kapanması eklendi.
+- **`KokinaMascot` Yaprak Sallanma Fiziği Onarımı (`v1.1` Regresyonu)**: Sekme kaydırma hızından (delta) zümrüt papyon yapraklarına darbe üretip yay ile sönümleyen dinamik salınım geri getirildi. Animasyon yalnızca `pagerState.isScrollInProgress` aktifken ve yay sönümlenene kadar çalışır; boşta 0 FPS / LTPO uyku ve sıfır Recomposition korunur.
+
 ## v1.1 — 2026-12-09
 On ikinci sürüm (`versionCode = 13`, `versionName = "1.1"`). Mevcut `v1.0` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

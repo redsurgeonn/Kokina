@@ -190,6 +190,9 @@ fun HomeScreen(
     val swipeProgressProvider = remember(pagerState) {
         { pagerState.currentPageOffsetFraction }
     }
+    val isScrollingProvider = remember(pagerState) {
+        { pagerState.isScrollInProgress }
+    }
 
     Box(
         modifier = Modifier
@@ -226,6 +229,8 @@ fun HomeScreen(
                                     ) { frogCheer = true },
                                 eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
                                 swipeProgressProvider = swipeProgressProvider,
+                                pagePositionProvider = pagePositionProvider,
+                                isScrollingProvider = isScrollingProvider,
                                 activeTabIndex = pagerState.currentPage
                             )
                         }

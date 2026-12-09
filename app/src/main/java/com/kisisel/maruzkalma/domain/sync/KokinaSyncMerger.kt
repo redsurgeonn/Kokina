@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma.domain.sync
 
 import com.kisisel.maruzkalma.data.backup.BackupTaskDto
 import com.kisisel.maruzkalma.data.backup.BackupTaskLogDto
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import kotlin.math.max
 
@@ -9,6 +10,7 @@ object KokinaSyncMerger {
 
     fun taskKey(taskId: Long): String = "task:$taskId"
     fun logKey(taskId: Long, dateKey: String): String = "log:$taskId:$dateKey"
+    fun evalKey(taskId: Long, dateKey: String): String = "eval:$taskId:$dateKey"
 
     fun merge(
         local: KokinaSyncPayload,
@@ -95,6 +97,18 @@ object KokinaSyncMerger {
             }
         }
 
+        mergedLogs.forEach { log ->
+            val lKey = logKey(log.taskId, log.dateKey)
+            mergedUpdatedAt[lKey] = max(mergedUpdatedAt[lKey] ?: 0L, log.loggedAt)
+            if (log.status == LogStatus.COMPLETED && log.postDifficultyScore != null) {
+                val eKey = evalKey(log.taskId, log.dateKey)
+                mergedUpdatedAt[eKey] = max(
+                    mergedUpdatedAt[eKey] ?: 0L,
+                    mergedUpdatedAt[lKey] ?: log.loggedAt
+                )
+            }
+        }
+
         // 5. Tercihler: Last-Write-Wins
         val mergedPrefs = if (remote.preferences.updatedAtMillis > local.preferences.updatedAtMillis) {
             remote.preferences
@@ -102,9 +116,38 @@ object KokinaSyncMerger {
             local.preferences
         }
 
-        // 6. Pending evaluations: FIFO birleşimi (yalnızca yaşayan görevler için)
-        val mergedPending = (local.pendingEvaluations + remote.pendingEvaluations)
-            .filter { it.taskId in survivingTaskIds }
+        // 6. Pending evaluations: veriye dayalı sentez + yankı korumalı FIFO birleşimi
+        val survivingTasksById = mergedTasks.associateBy { it.id }
+        val mergedLogsByPair = mergedLogs.associateBy { it.taskId to it.dateKey }
+        val synthesizedPending = mergedLogs.mapNotNull { log ->
+            if (log.status != LogStatus.COMPLETED || log.postDifficultyScore != null) {
+                return@mapNotNull null
+            }
+            val task = survivingTasksById[log.taskId] ?: return@mapNotNull null
+            if (task.isArchived) return@mapNotNull null
+            val eTs = mergedUpdatedAt[evalKey(log.taskId, log.dateKey)] ?: 0L
+            if (eTs >= log.loggedAt) return@mapNotNull null
+            PendingEvaluationItem(
+                taskId = log.taskId,
+                completedAtMillis = log.loggedAt,
+                preResistanceSnapshot = (log.preTensionScore ?: task.resistanceScore).coerceIn(1, 10),
+                dateKey = log.dateKey
+            )
+        }
+
+        val mergedPending = (local.pendingEvaluations + remote.pendingEvaluations + synthesizedPending)
+            .filter { item ->
+                val task = survivingTasksById[item.taskId]
+                if (task == null || task.isArchived) return@filter false
+                val eTs = mergedUpdatedAt[evalKey(item.taskId, item.dateKey)] ?: 0L
+                if (eTs >= item.completedAtMillis) return@filter false
+                val matchingLog = mergedLogsByPair[item.taskId to item.dateKey]
+                val alreadyResolved = matchingLog != null && (
+                    matchingLog.status == LogStatus.SKIPPED ||
+                        (matchingLog.status == LogStatus.COMPLETED && matchingLog.postDifficultyScore != null)
+                    )
+                !alreadyResolved
+            }
             .distinctBy { it.taskId to it.dateKey }
             .sortedBy { it.completedAtMillis }
 
@@ -127,6 +170,15 @@ object KokinaSyncMerger {
         localMetaTs: Long,
         remoteMetaTs: Long
     ): BackupTaskLogDto {
+        if (local.status == LogStatus.COMPLETED && remote.status == LogStatus.COMPLETED) {
+            if (local.postDifficultyScore != null && remote.postDifficultyScore == null) {
+                return local
+            }
+            if (remote.postDifficultyScore != null && local.postDifficultyScore == null) {
+                return remote
+            }
+        }
+
         val localEffective = max(local.loggedAt, localMetaTs)
         val remoteEffective = max(remote.loggedAt, remoteMetaTs)
 

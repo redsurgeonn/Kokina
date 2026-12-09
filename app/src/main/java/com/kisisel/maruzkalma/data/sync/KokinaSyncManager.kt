@@ -22,7 +22,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +44,12 @@ class KokinaSyncManager(
     private val mutex = Mutex()
     private var debounceJob: Job? = null
 
+    @Volatile
+    private var lastForegroundSyncMs: Long = 0L
+
+    private val _syncAppliedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val syncAppliedEvents: SharedFlow<Unit> = _syncAppliedEvents.asSharedFlow()
+
     val realtimeState: StateFlow<RealtimeConnectionState> = realtimeClient.connectionState
 
     fun scheduleDebouncedSync() {
@@ -54,10 +63,25 @@ class KokinaSyncManager(
     }
 
     /**
-     * Uygulama ön plana geldiğinde (`ON_START`) çağrılır: Supabase yapılandırılmışsa
-     * ön plan WebSocket dinleyicisini başlatır ve ilk eşitlemeyi yapar.
+     * Uygulama ön plana geldiğinde (`ON_START`) çağrılır: kısa debounce sonrası
+     * Supabase/Gist eşitlemesi ve ön plan WebSocket dinleyicisini başlatır.
      */
     fun onAppForegrounded() {
+        triggerForegroundSyncIfDue()
+    }
+
+    /**
+     * Uygulama arka plandan ön plana döndüğünde (`ON_RESUME`) çağrılır:
+     * kısa bir debounce (4 sn) ile otomatik hızlı çekim yapar.
+     */
+    fun onAppResumed() {
+        triggerForegroundSyncIfDue()
+    }
+
+    private fun triggerForegroundSyncIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastForegroundSyncMs < FOREGROUND_SYNC_DEBOUNCE_MS) return
+        lastForegroundSyncMs = now
         syncScope.launch {
             val prefs = preferencesRepository.getPreferencesOnce()
             if (prefs.supabaseConfig.isAuthenticated) {
@@ -407,5 +431,10 @@ class KokinaSyncManager(
                 itemUpdatedAtMillis = merged.itemUpdatedAtMillis,
                 deletedTaskIds = merged.deletedTaskIds
             )
+            _syncAppliedEvents.tryEmit(Unit)
         }
+
+    companion object {
+        private const val FOREGROUND_SYNC_DEBOUNCE_MS = 4_000L
+    }
 }

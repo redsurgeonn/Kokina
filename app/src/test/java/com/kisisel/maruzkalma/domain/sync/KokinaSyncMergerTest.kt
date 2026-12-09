@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma.domain.sync
 
 import com.kisisel.maruzkalma.data.backup.BackupTaskDto
 import com.kisisel.maruzkalma.data.backup.BackupTaskLogDto
+import com.kisisel.maruzkalma.domain.evaluation.PendingEvaluationItem
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.model.ThemeMode
@@ -101,5 +102,65 @@ class KokinaSyncMergerTest {
         val dec8Log = merged.taskLogs.first { it.dateKey == "2026-12-08" }
         assertEquals(3, dec8Log.postDifficultyScore)
         assertEquals(ThemeMode.LIGHT, merged.preferences.themeMode)
+    }
+
+    @Test
+    fun `scored postDifficulty is not reverted to null by newer or incomplete snapshot`() {
+        val t = task(id = 7L, title = "Maruz Kalma", updatedAt = 10_000L)
+        val local = KokinaSyncPayload(
+            tasks = listOf(t),
+            taskLogs = listOf(log(id = 1L, taskId = 7L, dateKey = "2026-12-09", loggedAt = 15_000L, post = 4))
+        )
+        val remote = KokinaSyncPayload(
+            tasks = listOf(t),
+            taskLogs = listOf(log(id = 2L, taskId = 7L, dateKey = "2026-12-09", loggedAt = 25_000L, post = null)),
+            pendingEvaluations = listOf(
+                PendingEvaluationItem(taskId = 7L, completedAtMillis = 25_000L, preResistanceSnapshot = 7, dateKey = "2026-12-09")
+            )
+        )
+
+        val merged = KokinaSyncMerger.merge(local, remote, nowMillis = 30_000L)
+        assertEquals(1, merged.taskLogs.size)
+        assertEquals(4, merged.taskLogs.first().postDifficultyScore)
+        assertTrue(merged.pendingEvaluations.isEmpty())
+    }
+
+    @Test
+    fun `remote completed log without postDifficulty synthesizes pending evaluation`() {
+        val t = task(id = 8L, title = "Telefon Aç", updatedAt = 10_000L, resistance = 6)
+        val local = KokinaSyncPayload(tasks = listOf(t))
+        val remote = KokinaSyncPayload(
+            tasks = listOf(t),
+            taskLogs = listOf(log(id = 3L, taskId = 8L, dateKey = "2026-12-09", loggedAt = 20_000L, post = null))
+        )
+
+        val merged = KokinaSyncMerger.merge(local, remote, nowMillis = 25_000L)
+        assertEquals(1, merged.pendingEvaluations.size)
+        val pending = merged.pendingEvaluations.first()
+        assertEquals(8L, pending.taskId)
+        assertEquals("2026-12-09", pending.dateKey)
+        assertEquals(7, pending.preResistanceSnapshot)
+        assertEquals(20_000L, pending.completedAtMillis)
+    }
+
+    @Test
+    fun `evaluated item strips stale pendingEvaluations via evalKey echo protection`() {
+        val t = task(id = 9L, title = "Sunum", updatedAt = 10_000L)
+        val local = KokinaSyncPayload(
+            tasks = listOf(t),
+            taskLogs = listOf(log(id = 4L, taskId = 9L, dateKey = "2026-12-09", loggedAt = 30_000L, post = 5)),
+            itemUpdatedAtMillis = mapOf(KokinaSyncMerger.evalKey(9L, "2026-12-09") to 30_000L)
+        )
+        val remote = KokinaSyncPayload(
+            tasks = listOf(t),
+            taskLogs = listOf(log(id = 5L, taskId = 9L, dateKey = "2026-12-09", loggedAt = 20_000L, post = null)),
+            pendingEvaluations = listOf(
+                PendingEvaluationItem(taskId = 9L, completedAtMillis = 20_000L, preResistanceSnapshot = 7, dateKey = "2026-12-09")
+            )
+        )
+
+        val merged = KokinaSyncMerger.merge(local, remote, nowMillis = 35_000L)
+        assertEquals(5, merged.taskLogs.first().postDifficultyScore)
+        assertTrue(merged.pendingEvaluations.isEmpty())
     }
 }

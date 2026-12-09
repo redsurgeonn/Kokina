@@ -337,6 +337,17 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun recordItemsUpdatedAt(
+        keys: Iterable<String>,
+        timestampMillis: Long = System.currentTimeMillis()
+    ) {
+        dataStore.edit { prefs ->
+            val map = SyncJsonCodec.decodeLongMap(prefs[Keys.ITEM_UPDATED_AT_JSON]).toMutableMap()
+            keys.forEach { key -> map[key] = timestampMillis }
+            prefs[Keys.ITEM_UPDATED_AT_JSON] = SyncJsonCodec.encodeLongMap(map)
+        }
+    }
+
     suspend fun saveSyncCredentials(token: String, gistId: String) {
         dataStore.edit { prefs ->
             val current = SyncJsonCodec.decodeConfig(prefs[Keys.SYNC_CONFIG_JSON])

@@ -95,6 +95,11 @@ class ExposureRepository(
 
     suspend fun getTaskByIdOnce(taskId: Long): TaskEntity? = taskDao.getTaskById(taskId)
 
+    suspend fun getLogForTaskOnDateOnce(taskId: Long, dateKey: String): TaskLogEntity? =
+        taskLogDao.getLogsForDateOnce(dateKey)
+            .filter { it.taskId == taskId }
+            .maxByOrNull { it.loggedAt }
+
     suspend fun getActiveTasksOnce(): List<TaskEntity> =
         taskDao.getActiveTasksByTypeOnce(TaskType.DAILY_ROUTINE) +
             taskDao.getActiveTasksByTypeOnce(TaskType.ONE_TIME)
@@ -131,7 +136,15 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
-        preferencesRepository.recordItemUpdatedAt(KokinaSyncMerger.logKey(task.id, dateKey), now)
+        taskDao.touchUpdatedAt(task.id, now)
+        preferencesRepository.recordItemsUpdatedAt(
+            listOf(
+                KokinaSyncMerger.taskKey(task.id),
+                KokinaSyncMerger.logKey(task.id, dateKey),
+                KokinaSyncMerger.evalKey(task.id, dateKey)
+            ),
+            now
+        )
         RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
         preferencesRepository.removePendingEvaluation(task.id, dateKey)
         WidgetUpdater.refreshAll(appContext)
@@ -158,8 +171,17 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
-        preferencesRepository.recordItemUpdatedAt(KokinaSyncMerger.logKey(task.id, dateKey), now)
+        taskDao.touchUpdatedAt(task.id, now)
+        preferencesRepository.recordItemsUpdatedAt(
+            listOf(
+                KokinaSyncMerger.taskKey(task.id),
+                KokinaSyncMerger.logKey(task.id, dateKey),
+                KokinaSyncMerger.evalKey(task.id, dateKey)
+            ),
+            now
+        )
         RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
+        preferencesRepository.removePendingEvaluation(task.id, dateKey)
         WidgetUpdater.refreshAll(appContext)
         onLocalDataMutated()
     }
@@ -206,7 +228,7 @@ class ExposureRepository(
         val prefs = preferencesRepository.getPreferencesOnce()
 
         var shouldEnqueue = true
-        var postScore = preScore
+        var postScore: Int? = null
 
         if (task.type == TaskType.DAILY_ROUTINE) {
             val mode = prefs.routineTrackingModes[task.id] ?: HabitTrackingMode.AUTO
@@ -234,6 +256,15 @@ class ExposureRepository(
             loggedAt = now
         )
         taskLogDao.insert(log)
+        taskDao.touchUpdatedAt(task.id, now)
+        val keysToTouch = buildList {
+            add(KokinaSyncMerger.taskKey(task.id))
+            add(KokinaSyncMerger.logKey(task.id, dateKey))
+            if (!shouldEnqueue) {
+                add(KokinaSyncMerger.evalKey(task.id, dateKey))
+            }
+        }
+        preferencesRepository.recordItemsUpdatedAt(keysToTouch, now)
         RoutineReminderScheduler.cancelFollowUp(appContext, task.id)
 
         if (shouldEnqueue) {
@@ -252,6 +283,7 @@ class ExposureRepository(
         item: PendingEvaluationItem,
         postDifficultyScore: Int
     ) {
+        val now = System.currentTimeMillis()
         val targetDateKey = item.dateKey.ifBlank { DateKeyProvider.todayKey() }
         val dayLogs = taskLogDao.getLogsForDateOnce(targetDateKey)
         val matchingLog = dayLogs.firstOrNull {
@@ -260,11 +292,17 @@ class ExposureRepository(
         if (matchingLog != null) {
             taskLogDao.updatePostDifficultyById(
                 logId = matchingLog.id,
-                postDifficultyScore = postDifficultyScore.coerceIn(1, 10)
+                postDifficultyScore = postDifficultyScore.coerceIn(1, 10),
+                loggedAt = now
             )
-            preferencesRepository.recordItemUpdatedAt(
-                KokinaSyncMerger.logKey(item.taskId, targetDateKey),
-                System.currentTimeMillis()
+            taskDao.touchUpdatedAt(item.taskId, now)
+            preferencesRepository.recordItemsUpdatedAt(
+                listOf(
+                    KokinaSyncMerger.taskKey(item.taskId),
+                    KokinaSyncMerger.logKey(item.taskId, targetDateKey),
+                    KokinaSyncMerger.evalKey(item.taskId, targetDateKey)
+                ),
+                now
             )
         }
         preferencesRepository.removePendingEvaluationItem(item)

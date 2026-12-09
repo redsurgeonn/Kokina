@@ -70,11 +70,16 @@ interface TaskLogDao {
     @Query(
         """
         UPDATE task_logs
-        SET postDifficultyScore = :postDifficultyScore
+        SET postDifficultyScore = :postDifficultyScore,
+            loggedAt = :loggedAt
         WHERE id = :logId
         """
     )
-    suspend fun updatePostDifficultyById(logId: Long, postDifficultyScore: Int): Int
+    suspend fun updatePostDifficultyById(
+        logId: Long,
+        postDifficultyScore: Int,
+        loggedAt: Long = System.currentTimeMillis()
+    ): Int
 
     @Query(
         """

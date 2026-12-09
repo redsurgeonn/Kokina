@@ -2,17 +2,17 @@ package com.kisisel.maruzkalma.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -27,12 +27,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -68,6 +65,8 @@ fun KokinaMascot(
     modifier: Modifier = Modifier,
     eyeOrbitDegreesProvider: () -> Float = { 0f },
     swipeProgressProvider: () -> Float = { 0f },
+    pagePositionProvider: () -> Float = { 0f },
+    isScrollingProvider: () -> Boolean = { false },
     activeTabIndex: Int = 0
 ) {
     // Off-Day kapalıyken Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
@@ -81,43 +80,92 @@ fun KokinaMascot(
     LifecycleEventEffect(Lifecycle.Event.ON_START) { isForeground = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isForeground = false }
 
-    val bodyTiltAnim = remember { Animatable(0f) }
-    val leafSwingAnim = remember { Animatable(0f) }
-    val eyeSwipeAnim = remember { Animatable(0f) }
+    val bodyTiltState = remember { mutableFloatStateOf(0f) }
+    val leafSwingState = remember { mutableFloatStateOf(0f) }
+    val eyeSwipeState = remember { mutableFloatStateOf(0f) }
     val blinkAnim = remember { Animatable(0f) }
 
-    // Kaydırma ofsetini Composition fazına sızdırmadan DrawScope'a aktaran yay fiziği
+    // LTPO & LITTLE çekirdek dostu yay fiziği:
+    // Yalnızca pagerState.isScrollInProgress == true iken uyanır, bırakılınca yay sönümlenene kadar
+    // çalışır ve sıfıra oturduğu anda döngüyü tamamen durdurur (boşta 0 FPS).
     LaunchedEffect(isForeground) {
         if (!isForeground) {
-            bodyTiltAnim.snapTo(0f)
-            leafSwingAnim.snapTo(0f)
-            eyeSwipeAnim.snapTo(0f)
+            bodyTiltState.floatValue = 0f
+            leafSwingState.floatValue = 0f
+            eyeSwipeState.floatValue = 0f
             return@LaunchedEffect
         }
-        snapshotFlow { swipeProgressProvider().coerceIn(-1f, 1f) }
-            .distinctUntilChanged()
-            .collectLatest { boundedSwipe ->
-                coroutineScope {
-                    launch {
-                        bodyTiltAnim.animateTo(
-                            targetValue = boundedSwipe * 12f,
-                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
-                        )
+
+        while (isActive) {
+            snapshotFlow { isScrollingProvider() }.first { it }
+
+            var prevPos = pagePositionProvider()
+            var lastFrameNanos = 0L
+            var leafAngle = leafSwingState.floatValue
+            var leafVel = 0f
+            var bodyAngle = bodyTiltState.floatValue
+            var bodyVel = 0f
+            var eyeOffset = eyeSwipeState.floatValue
+            var eyeVel = 0f
+
+            var settled = false
+            while (isActive && !settled) {
+                withFrameNanos { frameNanos ->
+                    val dt = if (lastFrameNanos == 0L) {
+                        0.016f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
                     }
-                    launch {
-                        leafSwingAnim.animateTo(
-                            targetValue = -boundedSwipe * 18f,
-                            animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessLow)
-                        )
+                    lastFrameNanos = frameNanos
+
+                    val scrolling = isScrollingProvider()
+                    val pos = pagePositionProvider()
+                    val boundedSwipe = swipeProgressProvider().coerceIn(-1f, 1f)
+                    val delta = pos - prevPos
+                    prevPos = pos
+
+                    val leafTarget: Float
+                    val bodyTarget: Float
+                    val eyeTarget: Float
+                    if (scrolling) {
+                        leafVel += (-delta * 340f).coerceIn(-180f, 180f)
+                        leafTarget = (-boundedSwipe * 14f).coerceIn(-16f, 16f)
+                        bodyTarget = (boundedSwipe * 12f).coerceIn(-12f, 12f)
+                        eyeTarget = (boundedSwipe * 3.6f).coerceIn(-3.6f, 3.6f)
+                    } else {
+                        leafTarget = 0f
+                        bodyTarget = 0f
+                        eyeTarget = 0f
                     }
-                    launch {
-                        eyeSwipeAnim.animateTo(
-                            targetValue = boundedSwipe * 3.6f,
-                            animationSpec = spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow)
-                        )
-                    }
+
+                    // Semi-implicit Euler yay sönümleme
+                    val leafAccel = 210f * (leafTarget - leafAngle) - 11f * leafVel
+                    leafVel += leafAccel * dt
+                    leafAngle = (leafAngle + leafVel * dt).coerceIn(-32f, 32f)
+
+                    val bodyAccel = 240f * (bodyTarget - bodyAngle) - 19f * bodyVel
+                    bodyVel += bodyAccel * dt
+                    bodyAngle = (bodyAngle + bodyVel * dt).coerceIn(-15f, 15f)
+
+                    val eyeAccel = 220f * (eyeTarget - eyeOffset) - 18f * eyeVel
+                    eyeVel += eyeAccel * dt
+                    eyeOffset = (eyeOffset + eyeVel * dt).coerceIn(-4.2f, 4.2f)
+
+                    leafSwingState.floatValue = leafAngle
+                    bodyTiltState.floatValue = bodyAngle
+                    eyeSwipeState.floatValue = eyeOffset
+
+                    settled = !scrolling &&
+                        abs(leafAngle) < 0.05f && abs(leafVel) < 0.5f &&
+                        abs(bodyAngle) < 0.05f && abs(bodyVel) < 0.5f &&
+                        abs(eyeOffset) < 0.02f && abs(eyeVel) < 0.2f
                 }
             }
+
+            bodyTiltState.floatValue = 0f
+            leafSwingState.floatValue = 0f
+            eyeSwipeState.floatValue = 0f
+        }
     }
 
     val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
@@ -156,9 +204,9 @@ fun KokinaMascot(
 
         fun px(v: Float) = v * s
 
-        val bodyTiltDeg = bodyTiltAnim.value
-        val leafSwingDeg = leafSwingAnim.value
-        val eyeSwipeUnits = eyeSwipeAnim.value
+        val bodyTiltDeg = bodyTiltState.floatValue
+        val leafSwingDeg = leafSwingState.floatValue
+        val eyeSwipeUnits = eyeSwipeState.floatValue
         val blink = if (canBlink) blinkAnim.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
 

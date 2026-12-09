@@ -58,6 +58,14 @@ class HomeViewModel(
     private var suppressQueueUntilResume: Boolean = false
     private var pendingQueueSessionTotal: Int = 0
 
+    init {
+        viewModelScope.launch {
+            syncManager.syncAppliedEvents.collect {
+                reconcilePendingEvaluationDialogAfterSync()
+            }
+        }
+    }
+
     private val todayLogsFlow = currentDateKeyFlow.flatMapLatest { dateKey ->
         repository.observeLogsForDate(dateKey)
     }
@@ -176,6 +184,7 @@ class HomeViewModel(
 
     fun onForegroundResumed() {
         suppressQueueUntilResume = false
+        syncManager.onAppResumed()
         viewModelScope.launch {
             val today = DateKeyProvider.todayKey()
             val rolledOver = repository.syncDayRolloverIfNeeded(today)
@@ -577,6 +586,28 @@ class HomeViewModel(
         return false
     }
 
+    private suspend fun reconcilePendingEvaluationDialogAfterSync() {
+        val openFlow = dialogStateFlow.value.completeFlow
+        if (openFlow != null) {
+            val dateKey = openFlow.pendingEvaluationItem?.dateKey?.ifBlank { currentDateKeyFlow.value }
+                ?: currentDateKeyFlow.value
+            val task = repository.getTaskByIdOnce(openFlow.task.id)
+            val log = repository.getLogForTaskOnDateOnce(openFlow.task.id, dateKey)
+            val alreadyResolved = task == null || task.isArchived ||
+                (log != null && (
+                    log.status == LogStatus.SKIPPED ||
+                        (log.status == LogStatus.COMPLETED && log.postDifficultyScore != null)
+                    ))
+            if (alreadyResolved) {
+                dialogStateFlow.update { it.copy(completeFlow = null) }
+                preferencesRepository.removePendingEvaluation(openFlow.task.id, dateKey)
+                openNextPendingEvaluationIfNeeded(resetSessionTotal = false)
+            }
+        } else if (!suppressQueueUntilResume) {
+            openNextPendingEvaluationIfNeeded(resetSessionTotal = false)
+        }
+    }
+
     private suspend fun openNextPendingEvaluationIfNeeded(resetSessionTotal: Boolean) {
         if (suppressQueueUntilResume) return
         if (dialogStateFlow.value.completeFlow != null) return
@@ -590,7 +621,13 @@ class HomeViewModel(
 
             val head = queue.first()
             val task = repository.getTaskByIdOnce(head.taskId)
-            if (task == null || task.isArchived) {
+            val targetDateKey = head.dateKey.ifBlank { currentDateKeyFlow.value }
+            val existingLog = repository.getLogForTaskOnDateOnce(head.taskId, targetDateKey)
+            val alreadyResolved = existingLog != null && (
+                existingLog.status == LogStatus.SKIPPED ||
+                    (existingLog.status == LogStatus.COMPLETED && existingLog.postDifficultyScore != null)
+                )
+            if (task == null || task.isArchived || alreadyResolved) {
                 preferencesRepository.removePendingEvaluationItem(head)
                 continue
             }

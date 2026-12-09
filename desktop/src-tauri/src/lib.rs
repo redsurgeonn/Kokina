@@ -8,9 +8,9 @@ pub mod updater;
 pub mod win_widget;
 
 use crate::domain::{
-    build_scientific_feedback, evaluate_habit_graduation, execute_day_rollover, log_meta_key,
-    merge_sync_payloads, now_millis, score_for_log, should_ask_difficulty, task_meta_key,
-    today_date_key,
+    build_scientific_feedback, eval_meta_key, evaluate_habit_graduation, execute_day_rollover,
+    log_meta_key, merge_sync_payloads, now_millis, score_for_log, should_ask_difficulty,
+    task_meta_key, today_date_key,
 };
 use crate::models::{
     ActionFeedbackResponse, ActiveFocusSession, DesktopLocalState, FocusPhase, FocusPreferences,
@@ -285,7 +285,7 @@ async fn perform_supabase_sync(
     );
     {
         let mut s = runtime.state.lock().unwrap();
-        s.payload = merged;
+        s.payload = merge_sync_payloads(&s.payload, &merged, now);
         s.supabase_config.last_synced_at_millis = now;
         s.supabase_config.last_sync_status = msg.clone();
     }
@@ -302,6 +302,10 @@ async fn apply_realtime_remote_envelope(
     let now = now_millis();
     {
         let mut s = runtime.state.lock().unwrap();
+        let local_device_id = ensure_device_id(&mut s);
+        if !remote_env.device_id.is_empty() && remote_env.device_id == local_device_id {
+            return;
+        }
         let merged = merge_sync_payloads(&s.payload, &remote_env.payload, now);
         s.supabase_config.last_synced_at_millis = now;
         s.supabase_config.last_sync_status = format!("Anlık güncelleme alındı ({} görev).", merged.tasks.len());
@@ -619,12 +623,33 @@ fn complete_task(
             skip_reason: None,
             logged_at: now,
         });
+        if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task.id) {
+            t.updated_at = now;
+        }
+        s.payload
+            .item_updated_at_millis
+            .insert(task_meta_key(task.id), now);
+        if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task.id) {
+            t.updated_at = now;
+        }
+        s.payload
+            .item_updated_at_millis
+            .insert(task_meta_key(task.id), now);
         s.payload
             .item_updated_at_millis
             .insert(log_meta_key(task.id, &date_key), now);
         s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task.id, &date_key), now);
+        s.payload
             .pending_evaluations
-            .retain(|p| !(p.task_id == task.id && p.date_key == date_key));
+            .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
+        s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task.id, &date_key), now);
+        s.payload
+            .pending_evaluations
+            .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
 
         let mut just_graduated = false;
         if task.task_type == TaskType::DailyRoutine {
@@ -719,9 +744,21 @@ fn quick_complete_graduated(
         let tasks_map: HashMap<i64, &TaskDto> = HashMap::from([(task.id, &task)]);
         let earned = score_for_log(&log, &tasks_map);
         s.payload.task_logs.push(log);
+        if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task.id) {
+            t.updated_at = now;
+        }
+        s.payload
+            .item_updated_at_millis
+            .insert(task_meta_key(task.id), now);
         s.payload
             .item_updated_at_millis
             .insert(log_meta_key(task.id, &date_key), now);
+        s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task.id, &date_key), now);
+        s.payload
+            .pending_evaluations
+            .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
 
         Some(format!("Tamamlandı • +{earned}p"))
     };
@@ -765,11 +802,20 @@ fn toggle_widget_task(
             });
             s.payload
                 .pending_evaluations
-                .retain(|p| !(p.task_id == task_id && p.date_key == date_key));
+                .retain(|p| !(p.task_id == task_id && (p.date_key.is_empty() || p.date_key == date_key)));
+            if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task_id) {
+                t.updated_at = now;
+            }
+            s.payload
+                .item_updated_at_millis
+                .insert(task_meta_key(task_id), now);
+            s.payload
+                .item_updated_at_millis
+                .insert(log_meta_key(task_id, &date_key), now);
         } else {
             let pre = task.resistance_score.clamp(1, 10);
             let mut should_enqueue = true;
-            let mut post = pre;
+            let mut post: Option<i32> = None;
 
             if task.task_type == TaskType::DailyRoutine {
                 let mode = s
@@ -787,7 +833,7 @@ fn toggle_widget_task(
                 );
                 if !should_ask_difficulty(&status, mode) {
                     should_enqueue = false;
-                    post = status.settled_difficulty_score;
+                    post = Some(status.settled_difficulty_score);
                 }
             }
 
@@ -800,19 +846,30 @@ fn toggle_widget_task(
                 date_key: date_key.clone(),
                 status: LogStatus::Completed,
                 pre_tension_score: Some(pre),
-                post_difficulty_score: Some(post),
+                post_difficulty_score: post,
                 used_timer_minutes: None,
                 skip_reason: None,
                 logged_at: now,
             });
+            if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task.id) {
+                t.updated_at = now;
+            }
+            s.payload
+                .item_updated_at_millis
+                .insert(task_meta_key(task.id), now);
             s.payload
                 .item_updated_at_millis
                 .insert(log_meta_key(task.id, &date_key), now);
+            if !should_enqueue {
+                s.payload
+                    .item_updated_at_millis
+                    .insert(eval_meta_key(task.id, &date_key), now);
+            }
 
             if should_enqueue {
                 s.payload
                     .pending_evaluations
-                    .retain(|p| !(p.task_id == task.id && p.date_key == date_key));
+                    .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
                 s.payload.pending_evaluations.push(PendingEvaluationItem {
                     task_id: task.id,
                     completed_at_millis: now,
@@ -837,13 +894,14 @@ fn submit_pending_evaluation(
     let now = now_millis();
     let post = post_difficulty_score.clamp(1, 10);
 
-    let (island_message, graduated_now) = {
+    let (island_message, graduated_now, use_supabase) = {
         let mut s = runtime.state.lock().unwrap();
         let item = s
             .payload
             .pending_evaluations
             .iter()
             .find(|p| p.task_id == task_id && p.completed_at_millis == completed_at_millis)
+            .or_else(|| s.payload.pending_evaluations.iter().find(|p| p.task_id == task_id))
             .cloned()
             .ok_or_else(|| "Kuyruk öğesi bulunamadı.".to_string())?;
 
@@ -853,6 +911,7 @@ fn submit_pending_evaluation(
             item.date_key.clone()
         };
 
+        let mut eval_ts = now;
         if let Some(log) = s
             .payload
             .task_logs
@@ -860,14 +919,27 @@ fn submit_pending_evaluation(
             .rev()
             .find(|l| l.task_id == task_id && l.date_key == target_date && l.status == LogStatus::Completed)
         {
+            eval_ts = eval_ts.max(log.logged_at + 1);
             log.post_difficulty_score = Some(post);
+            log.logged_at = eval_ts;
         }
+        if let Some(task) = s.payload.tasks.iter_mut().find(|t| t.id == task_id) {
+            eval_ts = eval_ts.max(task.updated_at + 1);
+            task.updated_at = eval_ts;
+        }
+
         s.payload
             .item_updated_at_millis
-            .insert(log_meta_key(task_id, &target_date), now);
+            .insert(task_meta_key(task_id), eval_ts);
         s.payload
-            .pending_evaluations
-            .retain(|p| !(p.task_id == task_id && p.completed_at_millis == completed_at_millis));
+            .item_updated_at_millis
+            .insert(log_meta_key(task_id, &target_date), eval_ts);
+        s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task_id, &target_date), eval_ts);
+        s.payload.pending_evaluations.retain(|p| {
+            !(p.task_id == task_id && (p.date_key.is_empty() || p.date_key == target_date))
+        });
 
         let mut just_graduated = false;
         if let Some(task) = s.payload.tasks.iter().find(|t| t.id == task_id).cloned() {
@@ -897,7 +969,7 @@ fn submit_pending_evaluation(
                             .preferences
                             .graduated_notified_task_ids
                             .push(task.id);
-                        s.payload.preferences.updated_at_millis = now;
+                        s.payload.preferences.updated_at_millis = eval_ts;
                         just_graduated = true;
                     }
                 }
@@ -907,12 +979,20 @@ fn submit_pending_evaluation(
         let msg = if just_graduated {
             "Alışkanlık oturdu • Artık tek tıkla tamamlanacak".to_string()
         } else {
-            build_scientific_feedback(item.pre_resistance_snapshot, post, now)
+            build_scientific_feedback(item.pre_resistance_snapshot, post, eval_ts)
         };
-        (Some(msg), just_graduated)
+        (Some(msg), just_graduated, s.supabase_config.is_authenticated())
     };
 
-    let state = runtime.persist_and_broadcast(&app, true);
+    let state = runtime.persist_and_broadcast(&app, !use_supabase);
+    if use_supabase {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let rt = app_clone.state::<AppRuntime>();
+            let _ = perform_supabase_sync(&app_clone, &rt, true).await;
+        });
+    }
+
     Ok(ActionFeedbackResponse {
         state,
         island_message,
@@ -952,9 +1032,21 @@ fn skip_task(
             skip_reason: Some(reason),
             logged_at: now,
         });
+        if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task.id) {
+            t.updated_at = now;
+        }
+        s.payload
+            .item_updated_at_millis
+            .insert(task_meta_key(task.id), now);
         s.payload
             .item_updated_at_millis
             .insert(log_meta_key(task.id, &date_key), now);
+        s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task.id, &date_key), now);
+        s.payload
+            .pending_evaluations
+            .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
     }
     Ok(runtime.persist_and_broadcast(&app, true))
 }
@@ -1256,7 +1348,14 @@ async fn sync_primary_now(
 }
 
 #[tauri::command]
-async fn check_updates_now(app: AppHandle, force: bool) -> Result<String, String> {
+async fn check_updates_now(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    force: bool,
+) -> Result<String, String> {
+    if window.label() != "main-popover" {
+        return Err("Güncelleme kontrolü yalnızca ana pencereden yapılabilir.".to_string());
+    }
     run_update_check_internal(&app, force).await
 }
 

@@ -1,12 +1,56 @@
 use crate::domain::now_millis;
 use crate::models::UpdateCacheState;
-use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
-use serde_json::Value;
+use reqwest::header::{LOCATION, USER_AGENT};
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
-pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/redsurgeonn/Doable/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "1.1.0";
+pub const LATEST_RELEASE_URL: &str = "https://github.com/redsurgeonn/Kokina/releases/latest";
+pub const CURRENT_APP_VERSION: &str = "1.2.0";
+pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.2";
+const GITHUB_HOST: &str = "https://github.com";
+const RELEASES_TAG_SEGMENT: &str = "/releases/tag/";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;
+
+static UPDATE_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_update_client() -> &'static reqwest::Client {
+    UPDATE_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent(UPDATER_USER_AGENT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+pub fn parse_release_from_location(location: &str) -> Option<(String, String)> {
+    let raw = location.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let without_query_or_frag = raw
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+
+    let normalized_url = if without_query_or_frag.starts_with('/') {
+        format!("{GITHUB_HOST}{without_query_or_frag}")
+    } else {
+        without_query_or_frag.to_string()
+    };
+
+    let marker_idx = normalized_url.find(RELEASES_TAG_SEGMENT)?;
+    let tag = &normalized_url[marker_idx + RELEASES_TAG_SEGMENT.len()..];
+    if tag.trim().is_empty() || tag.contains('/') {
+        return None;
+    }
+    Some((tag.to_string(), normalized_url))
+}
 
 pub fn parse_version_parts(raw: &str) -> Vec<u32> {
     let cleaned = raw
@@ -79,84 +123,38 @@ pub async fn check_github_release(
         });
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent("Kokina-Desktop/1.1")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = shared_update_client();
+    let mut resp = client
+        .head(LATEST_RELEASE_URL)
+        .header(USER_AGENT, UPDATER_USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| format!("Çevrimdışı veya sunucuya erişilemedi: {e}"))?;
 
-    let mut req = client
-        .get(LATEST_RELEASE_URL)
-        .header(USER_AGENT, "Kokina-Desktop/1.1")
-        .header(ACCEPT, "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-
-    if !cache.release_etag.trim().is_empty() {
-        req = req.header(IF_NONE_MATCH, cache.release_etag.trim());
+    if !resp.status().is_redirection() {
+        resp = client
+            .get(LATEST_RELEASE_URL)
+            .header(USER_AGENT, UPDATER_USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| format!("Çevrimdışı veya sunucuya erişilemedi: {e}"))?;
     }
 
-    let resp = req.send().await.map_err(|e| format!("Ağ hatası: {e}"))?;
-
-    if resp.status().as_u16() == 304 {
-        let mut updated = cache.clone();
-        updated.last_update_check_millis = now;
-        let msg = if is_newer_version(&updated.latest_release_tag, CURRENT_APP_VERSION) {
-            format!("Yeni sürüm hazır: {}", updated.latest_release_tag)
-        } else {
-            format!("Kokina güncel (v{CURRENT_APP_VERSION}).")
-        };
-        return Ok(UpdateCheckOutcome {
-            updated_cache: updated,
-            should_notify: false,
-            message: msg,
-        });
-    }
-
-    if resp.status().as_u16() == 403 {
-        let rate_limited = is_rate_limit_exhausted(
-            resp.headers()
-                .get("x-ratelimit-remaining")
-                .and_then(|v| v.to_str().ok()),
-        );
+    if !resp.status().is_redirection() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if rate_limited {
-            eprintln!("[Kokina Updater] GitHub rate limit reached (403): {body}");
-            return Err(
-                "GitHub saatlik kontrol sınırına ulaşıldı, biraz sonra tekrar dene".to_string(),
-            );
-        }
-        eprintln!("[Kokina Updater] GitHub API {status}: {body}");
+        eprintln!("[Kokina Updater] Expected 3xx redirect from {LATEST_RELEASE_URL}, got HTTP {status}");
         return Err(format!("Güncelleme kontrolü başarısız (HTTP {status})."));
     }
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!("[Kokina Updater] GitHub API {status}: {body}");
-        return Err(format!("Güncelleme kontrolü başarısız (HTTP {status})."));
-    }
-
-    let new_etag = resp
+    let location = resp
         .headers()
-        .get(ETAG)
+        .get(LOCATION)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| cache.release_etag.clone());
+        .unwrap_or_default();
 
-    let root: Value = resp.json().await.map_err(|e| format!("JSON hatası: {e}"))?;
-    let tag = root
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let url = root
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let Some((tag, url)) = parse_release_from_location(location) else {
+        return Err("Güncelleme konumu ayrıştırılamadı.".to_string());
+    };
 
     let newer = is_newer_version(&tag, CURRENT_APP_VERSION) && !url.is_empty();
     let should_notify = newer && cache.last_notified_release_tag != tag;
@@ -170,7 +168,7 @@ pub async fn check_github_release(
         } else {
             cache.last_notified_release_tag.clone()
         },
-        release_etag: new_etag,
+        release_etag: String::new(),
     };
 
     let message = if newer {
@@ -186,12 +184,6 @@ pub async fn check_github_release(
     })
 }
 
-fn is_rate_limit_exhausted(remaining_header: Option<&str>) -> bool {
-    remaining_header
-        .map(|v| v.trim() == "0")
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,13 +195,46 @@ mod tests {
         assert!(!is_newer_version("v0.9", "0.9"));
         assert!(!is_newer_version("v0.8.9", "0.9"));
         assert_eq!(compare_versions("v0.9.0", "0.9"), Ordering::Equal);
+        assert_eq!(compare_versions("v1.2", "1.2.0"), Ordering::Equal);
+        assert!(is_newer_version("v1.3", "1.2.0"));
     }
 
     #[test]
-    fn rate_limit_header_detection_works() {
-        assert!(is_rate_limit_exhausted(Some("0")));
-        assert!(is_rate_limit_exhausted(Some(" 0 ")));
-        assert!(!is_rate_limit_exhausted(Some("59")));
-        assert!(!is_rate_limit_exhausted(None));
+    fn release_url_points_to_kokina_repo() {
+        assert_eq!(
+            LATEST_RELEASE_URL,
+            "https://github.com/redsurgeonn/Kokina/releases/latest"
+        );
+    }
+
+    #[test]
+    fn parse_release_from_location_handles_full_relative_and_invalid_urls() {
+        assert_eq!(
+            parse_release_from_location("https://github.com/redsurgeonn/Kokina/releases/tag/v1.2"),
+            Some((
+                "v1.2".to_string(),
+                "https://github.com/redsurgeonn/Kokina/releases/tag/v1.2".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_release_from_location("/redsurgeonn/Kokina/releases/tag/v1.2/?ref=1#top"),
+            Some((
+                "v1.2".to_string(),
+                "https://github.com/redsurgeonn/Kokina/releases/tag/v1.2".to_string()
+            ))
+        );
+        assert_eq!(parse_release_from_location(""), None);
+        assert_eq!(
+            parse_release_from_location("https://github.com/redsurgeonn/Kokina/releases"),
+            None
+        );
+        assert_eq!(
+            parse_release_from_location("https://github.com/redsurgeonn/Kokina/releases/tag/"),
+            None
+        );
+        assert_eq!(
+            parse_release_from_location("https://github.com/redsurgeonn/Kokina/releases/tag/v1.2/extra"),
+            None
+        );
     }
 }

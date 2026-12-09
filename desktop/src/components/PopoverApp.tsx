@@ -233,6 +233,27 @@ export const PopoverApp: React.FC = () => {
     return () => window.clearInterval(id);
   }, [popoverVisible, state?.activeFocusSession]);
 
+  // Uzaktan senkron/Realtime ile görev başka cihazda puanlandığında veya pas geçildiğinde açık modalı anında kapat
+  useEffect(() => {
+    if (!state || !blindEval) return;
+    const task = state.payload.tasks.find((t) => t.id === blindEval.task.id && !t.isArchived);
+    if (!task) {
+      setBlindEval(null);
+      return;
+    }
+    const targetDate = blindEval.pendingItem?.dateKey || todayDateKey();
+    const matchingLog = [...state.payload.taskLogs]
+      .reverse()
+      .find((l) => l.taskId === blindEval.task.id && l.dateKey === targetDate);
+    if (
+      matchingLog &&
+      (matchingLog.status === "SKIPPED" ||
+        (matchingLog.status === "COMPLETED" && matchingLog.postDifficultyScore != null))
+    ) {
+      setBlindEval(null);
+    }
+  }, [state, blindEval]);
+
   // Widget FIFO değerlendirme kuyruğu
   useEffect(() => {
     if (!state || blindEval || suppressQueue) return;
@@ -241,7 +262,26 @@ export const PopoverApp: React.FC = () => {
       setQueueSessionTotal(0);
       return;
     }
-    const head = queue[0];
+    const head = queue.find((item) => {
+      const task = state.payload.tasks.find((t) => t.id === item.taskId && !t.isArchived);
+      if (!task) return false;
+      const targetDate = item.dateKey || todayDateKey();
+      const matchingLog = [...state.payload.taskLogs]
+        .reverse()
+        .find((l) => l.taskId === item.taskId && l.dateKey === targetDate);
+      if (
+        matchingLog &&
+        (matchingLog.status === "SKIPPED" ||
+          (matchingLog.status === "COMPLETED" && matchingLog.postDifficultyScore != null))
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (!head) {
+      setQueueSessionTotal(0);
+      return;
+    }
     const task = state.payload.tasks.find((t) => t.id === head.taskId && !t.isArchived);
     if (!task) return;
     const total = Math.max(queueSessionTotal, queue.length);
@@ -381,7 +421,7 @@ export const PopoverApp: React.FC = () => {
 
   const updateTag = state?.updateCache?.latestReleaseTag ?? "";
   const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
-  const hasUpdate = isNewerVersion(updateTag, "1.1.0") && Boolean(updateUrl);
+  const hasUpdate = isNewerVersion(updateTag, "1.2.0") && Boolean(updateUrl);
 
   const themePalette = useMemo(
     () => ({
@@ -1242,7 +1282,7 @@ export const PopoverApp: React.FC = () => {
           </button>
 
           <div style={{ fontSize: 11, color: "var(--on-muted)", textAlign: "center" }}>
-            Kokina Windows v1.1.0 • Offline-first
+            Kokina Windows v1.2.0 • Offline-first
           </div>
         </div>
       )}

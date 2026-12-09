@@ -1,6 +1,6 @@
 use crate::models::{
     DesktopLocalState, HabitGraduationStatus, HabitTrackingMode, KokinaSyncPayload, LogStatus,
-    TaskDto, TaskLogDto, TaskType,
+    PendingEvaluationItem, TaskDto, TaskLogDto, TaskType,
 };
 use chrono::{Local, NaiveDate};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,10 @@ pub fn task_meta_key(task_id: i64) -> String {
 
 pub fn log_meta_key(task_id: i64, date_key: &str) -> String {
     format!("log:{task_id}:{date_key}")
+}
+
+pub fn eval_meta_key(task_id: i64, date_key: &str) -> String {
+    format!("eval:{task_id}:{date_key}")
 }
 
 /// Android `ScoreCalculator.scoreForLog` ile birebir aynı formül:
@@ -342,25 +346,64 @@ pub fn merge_sync_payloads(
             (Some(ll), None) => ll.clone(),
             (None, Some(rl)) => rl.clone(),
             (Some(ll), Some(rl)) => {
-                let l_eff = ll.logged_at.max(l_meta);
-                let r_eff = rl.logged_at.max(r_meta);
-                if r_eff > l_eff {
-                    rl.clone()
-                } else if l_eff > r_eff {
-                    ll.clone()
-                } else if rl.status == LogStatus::Completed && ll.status != LogStatus::Completed {
-                    rl.clone()
-                } else if ll.status == LogStatus::Completed && rl.status != LogStatus::Completed {
-                    ll.clone()
-                } else if rl.post_difficulty_score.is_some() && ll.post_difficulty_score.is_none() {
-                    rl.clone()
+                if ll.status == LogStatus::Completed && rl.status == LogStatus::Completed {
+                    if ll.post_difficulty_score.is_some() && rl.post_difficulty_score.is_none() {
+                        ll.clone()
+                    } else if rl.post_difficulty_score.is_some()
+                        && ll.post_difficulty_score.is_none()
+                    {
+                        rl.clone()
+                    } else {
+                        let l_eff = ll.logged_at.max(l_meta);
+                        let r_eff = rl.logged_at.max(r_meta);
+                        if r_eff > l_eff {
+                            rl.clone()
+                        } else {
+                            ll.clone()
+                        }
+                    }
                 } else {
-                    ll.clone()
+                    let l_eff = ll.logged_at.max(l_meta);
+                    let r_eff = rl.logged_at.max(r_meta);
+                    if r_eff > l_eff {
+                        rl.clone()
+                    } else if l_eff > r_eff {
+                        ll.clone()
+                    } else if rl.status == LogStatus::Completed && ll.status != LogStatus::Completed
+                    {
+                        rl.clone()
+                    } else if ll.status == LogStatus::Completed && rl.status != LogStatus::Completed
+                    {
+                        ll.clone()
+                    } else if rl.post_difficulty_score.is_some()
+                        && ll.post_difficulty_score.is_none()
+                    {
+                        rl.clone()
+                    } else {
+                        ll.clone()
+                    }
                 }
             }
             (None, None) => continue,
         };
         merged_logs.push(chosen);
+    }
+
+    for log in &merged_logs {
+        let l_key = log_meta_key(log.task_id, &log.date_key);
+        let l_ts = merged_updated
+            .get(&l_key)
+            .copied()
+            .unwrap_or(0)
+            .max(log.logged_at);
+        merged_updated.insert(l_key, l_ts);
+        if log.status == LogStatus::Completed && log.post_difficulty_score.is_some() {
+            let e_key = eval_meta_key(log.task_id, &log.date_key);
+            merged_updated
+                .entry(e_key)
+                .and_modify(|e| *e = (*e).max(l_ts))
+                .or_insert(l_ts);
+        }
     }
 
     let merged_prefs = if remote.preferences.updated_at_millis > local.preferences.updated_at_millis
@@ -370,15 +413,71 @@ pub fn merge_sync_payloads(
         local.preferences.clone()
     };
 
+    let surviving_tasks_by_id: HashMap<i64, &TaskDto> =
+        merged_tasks.iter().map(|t| (t.id, t)).collect();
+    let merged_logs_by_pair: HashMap<(i64, String), &TaskLogDto> = merged_logs
+        .iter()
+        .map(|l| ((l.task_id, l.date_key.clone()), l))
+        .collect();
+
+    let synthesized_pending: Vec<PendingEvaluationItem> = merged_logs
+        .iter()
+        .filter_map(|log| {
+            if log.status != LogStatus::Completed || log.post_difficulty_score.is_some() {
+                return None;
+            }
+            let task = surviving_tasks_by_id.get(&log.task_id)?;
+            if task.is_archived {
+                return None;
+            }
+            let e_ts = merged_updated
+                .get(&eval_meta_key(log.task_id, &log.date_key))
+                .copied()
+                .unwrap_or(0);
+            if e_ts >= log.logged_at {
+                return None;
+            }
+            Some(PendingEvaluationItem {
+                task_id: log.task_id,
+                completed_at_millis: log.logged_at,
+                pre_resistance_snapshot: log
+                    .pre_tension_score
+                    .unwrap_or(task.resistance_score)
+                    .clamp(1, 10),
+                date_key: log.date_key.clone(),
+            })
+        })
+        .collect();
+
     let mut pending_seen: HashSet<(i64, String)> = HashSet::new();
     let mut merged_pending = Vec::new();
     for item in local
         .pending_evaluations
         .iter()
         .chain(remote.pending_evaluations.iter())
+        .chain(synthesized_pending.iter())
     {
-        if !surviving_ids.contains(&item.task_id) {
+        let Some(task) = surviving_tasks_by_id.get(&item.task_id) else {
             continue;
+        };
+        if task.is_archived {
+            continue;
+        }
+        let e_ts = merged_updated
+            .get(&eval_meta_key(item.task_id, &item.date_key))
+            .copied()
+            .unwrap_or(0);
+        if e_ts >= item.completed_at_millis {
+            continue;
+        }
+        if let Some(matching_log) = merged_logs_by_pair.get(&(item.task_id, item.date_key.clone()))
+        {
+            if matching_log.status == LogStatus::Skipped
+                || (matching_log.status == LogStatus::Completed
+                    && matching_log.post_difficulty_score.is_some())
+            {
+                continue;
+            }
         }
         if pending_seen.insert((item.task_id, item.date_key.clone())) {
             merged_pending.push(item.clone());
@@ -526,5 +625,80 @@ mod tests {
         assert_eq!(merged.task_logs.len(), 1);
         assert_eq!(merged.task_logs[0].post_difficulty_score, Some(3));
         assert_eq!(merged.preferences.theme_mode, ThemeMode::Light);
+    }
+
+    #[test]
+    fn scored_post_difficulty_is_not_reverted_to_null_by_echo_snapshot() {
+        let mut local = KokinaSyncPayload::default();
+        local
+            .tasks
+            .push(mk_task(7, "Maruz Kalma", TaskType::OneTime, 20_000));
+        local
+            .task_logs
+            .push(mk_log(1, 7, "2026-12-09", 6, 4, 20_000));
+        local
+            .item_updated_at_millis
+            .insert(eval_meta_key(7, "2026-12-09"), 20_000);
+
+        let mut remote = KokinaSyncPayload::default();
+        remote
+            .tasks
+            .push(mk_task(7, "Maruz Kalma", TaskType::OneTime, 25_000));
+        remote.task_logs.push(TaskLogDto {
+            id: 2,
+            task_id: 7,
+            task_title_snapshot: "Maruz Kalma".to_string(),
+            task_type_snapshot: TaskType::OneTime,
+            date_key: "2026-12-09".to_string(),
+            status: LogStatus::Completed,
+            pre_tension_score: Some(6),
+            post_difficulty_score: None,
+            used_timer_minutes: None,
+            skip_reason: None,
+            logged_at: 25_000,
+        });
+        remote.pending_evaluations.push(PendingEvaluationItem {
+            task_id: 7,
+            completed_at_millis: 18_000,
+            pre_resistance_snapshot: 6,
+            date_key: "2026-12-09".to_string(),
+        });
+
+        let merged = merge_sync_payloads(&local, &remote, 30_000);
+        assert_eq!(merged.task_logs.len(), 1);
+        assert_eq!(merged.task_logs[0].post_difficulty_score, Some(4));
+        assert!(merged.pending_evaluations.is_empty());
+    }
+
+    #[test]
+    fn remote_completed_without_post_difficulty_synthesizes_pending_evaluation() {
+        let mut local = KokinaSyncPayload::default();
+        local
+            .tasks
+            .push(mk_task(8, "Telefon Aç", TaskType::OneTime, 10_000));
+
+        let mut remote = KokinaSyncPayload::default();
+        remote
+            .tasks
+            .push(mk_task(8, "Telefon Aç", TaskType::OneTime, 20_000));
+        remote.task_logs.push(TaskLogDto {
+            id: 3,
+            task_id: 8,
+            task_title_snapshot: "Telefon Aç".to_string(),
+            task_type_snapshot: TaskType::OneTime,
+            date_key: "2026-12-09".to_string(),
+            status: LogStatus::Completed,
+            pre_tension_score: Some(7),
+            post_difficulty_score: None,
+            used_timer_minutes: None,
+            skip_reason: None,
+            logged_at: 20_000,
+        });
+
+        let merged = merge_sync_payloads(&local, &remote, 25_000);
+        assert_eq!(merged.pending_evaluations.len(), 1);
+        assert_eq!(merged.pending_evaluations[0].task_id, 8);
+        assert_eq!(merged.pending_evaluations[0].date_key, "2026-12-09");
+        assert_eq!(merged.pending_evaluations[0].pre_resistance_snapshot, 7);
     }
 }

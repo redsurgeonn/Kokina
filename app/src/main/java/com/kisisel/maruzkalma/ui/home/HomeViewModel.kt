@@ -163,7 +163,9 @@ class HomeViewModel(
             editorFlow = dialogs.editorFlow,
             availableUpdateTag = if (hasUpdate) prefs.updateCache.latestReleaseTag else null,
             availableUpdateUrl = if (hasUpdate) prefs.updateCache.latestReleaseUrl else null,
-            snackbarMessage = dialogs.snackbarMessage
+            snackbarMessage = dialogs.snackbarMessage,
+            mascotGravityEnabled = prefs.mascotGravityEnabled,
+            winterSnowEnabled = prefs.winterSnowEnabled
         )
     }.stateIn(
         scope = viewModelScope,

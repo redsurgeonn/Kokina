@@ -1,9 +1,15 @@
 package com.kisisel.maruzkalma.ui.home
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
@@ -51,8 +57,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,9 +83,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
+import com.kisisel.maruzkalma.domain.mascot.AccelerometerMotionFilter
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.ui.components.KokinaIcons
@@ -84,6 +96,7 @@ import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileFab
+import com.kisisel.maruzkalma.ui.components.isSystemMotionRestricted
 import com.kisisel.maruzkalma.ui.home.components.CompleteDialog
 import com.kisisel.maruzkalma.ui.home.components.KokinaIsland
 import com.kisisel.maruzkalma.ui.home.components.OdakTabContent
@@ -153,10 +166,93 @@ fun HomeScreen(
         }
     }
 
+    var isSystemRestricted by remember { mutableStateOf(isSystemMotionRestricted(context)) }
+    val gravityTargetDegState = remember { mutableFloatStateOf(0f) }
+    val shakeSignalState = remember { mutableIntStateOf(0) }
+
+    val effectiveGravityEnabled = state.mascotGravityEnabled && !isSystemRestricted
+    val effectiveSnowEnabled = state.winterSnowEnabled && !isSystemRestricted
+    val shouldListenSensor = effectiveGravityEnabled || effectiveSnowEnabled
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        isSystemRestricted = isSystemMotionRestricted(context)
         coroutineScope.launch {
             eyeOrbitAnim.snapTo(0f)
             backProgressAnim.snapTo(0f)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, shouldListenSensor, effectiveGravityEnabled, effectiveSnowEnabled) {
+        if (!shouldListenSensor) {
+            gravityTargetDegState.floatValue = 0f
+            onDispose { }
+        } else {
+            val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            if (sensorManager == null || accelerometer == null) {
+                gravityTargetDegState.floatValue = 0f
+                onDispose { }
+            } else {
+                val filter = AccelerometerMotionFilter()
+                var registered = false
+                val listener = object : SensorEventListener {
+                    override fun onSensorChanged(event: SensorEvent) {
+                        val result = filter.process(
+                            ax = event.values[0],
+                            ay = event.values[1],
+                            az = event.values[2],
+                            timestampMs = SystemClock.elapsedRealtime()
+                        )
+                        if (effectiveGravityEnabled && result.targetChanged) {
+                            gravityTargetDegState.floatValue = result.targetAngleDeg
+                        } else if (!effectiveGravityEnabled) {
+                            gravityTargetDegState.floatValue = 0f
+                        }
+                        if (effectiveSnowEnabled && result.shakeDetected) {
+                            shakeSignalState.intValue += 1
+                        }
+                    }
+
+                    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                }
+
+                fun register() {
+                    if (!registered) {
+                        filter.reset()
+                        registered = sensorManager.registerListener(
+                            listener,
+                            accelerometer,
+                            SensorManager.SENSOR_DELAY_UI
+                        )
+                    }
+                }
+
+                fun unregister() {
+                    if (registered) {
+                        sensorManager.unregisterListener(listener)
+                        registered = false
+                    }
+                }
+
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    register()
+                }
+
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> register()
+                        Lifecycle.Event.ON_PAUSE -> unregister()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    unregister()
+                }
+            }
         }
     }
 
@@ -231,7 +327,13 @@ fun HomeScreen(
                                 swipeProgressProvider = swipeProgressProvider,
                                 pagePositionProvider = pagePositionProvider,
                                 isScrollingProvider = isScrollingProvider,
-                                activeTabIndex = pagerState.currentPage
+                                activeTabIndex = pagerState.currentPage,
+                                gravityTargetDegProvider = {
+                                    if (effectiveGravityEnabled) gravityTargetDegState.floatValue else 0f
+                                },
+                                shakeSignalProvider = { shakeSignalState.intValue },
+                                snowEnabled = effectiveSnowEnabled,
+                                reduceMotion = isSystemRestricted
                             )
                         }
                     },

@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,9 +29,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kisisel.maruzkalma.domain.mascot.SnowPhase
+import com.kisisel.maruzkalma.domain.mascot.WinterSnowEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -67,7 +72,11 @@ fun KokinaMascot(
     swipeProgressProvider: () -> Float = { 0f },
     pagePositionProvider: () -> Float = { 0f },
     isScrollingProvider: () -> Boolean = { false },
-    activeTabIndex: Int = 0
+    activeTabIndex: Int = 0,
+    gravityTargetDegProvider: () -> Float = { 0f },
+    shakeSignalProvider: () -> Int = { 0 },
+    snowEnabled: Boolean = false,
+    reduceMotion: Boolean = false
 ) {
     // Off-Day kapalıyken Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
     val effectiveMood = if (mood == KokinaMood.CALM && activeTabIndex == 2) {
@@ -82,8 +91,14 @@ fun KokinaMascot(
 
     val bodyTiltState = remember { mutableFloatStateOf(0f) }
     val leafSwingState = remember { mutableFloatStateOf(0f) }
+    val gravityLeafState = remember { mutableFloatStateOf(0f) }
     val eyeSwipeState = remember { mutableFloatStateOf(0f) }
     val blinkAnim = remember { Animatable(0f) }
+
+    val snowEngine = remember { WinterSnowEngine() }
+    val snowDepthState = remember { mutableFloatStateOf(0f) }
+    val snowFrameTick = remember { mutableLongStateOf(0L) }
+    val swipeShedSignal = remember { mutableIntStateOf(0) }
 
     // LTPO & LITTLE çekirdek dostu yay fiziği:
     // Yalnızca pagerState.isScrollInProgress == true iken uyanır, bırakılınca yay sönümlenene kadar
@@ -101,6 +116,7 @@ fun KokinaMascot(
 
             var prevPos = pagePositionProvider()
             var lastFrameNanos = 0L
+            var lastSwipeShedMs = 0L
             var leafAngle = leafSwingState.floatValue
             var leafVel = 0f
             var bodyAngle = bodyTiltState.floatValue
@@ -123,6 +139,14 @@ fun KokinaMascot(
                     val boundedSwipe = swipeProgressProvider().coerceIn(-1f, 1f)
                     val delta = pos - prevPos
                     prevPos = pos
+
+                    if (snowEnabled && !reduceMotion && abs(delta / dt) > 1.8f) {
+                        val nowMs = frameNanos / 1_000_000L
+                        if (nowMs - lastSwipeShedMs >= 250L) {
+                            lastSwipeShedMs = nowMs
+                            swipeShedSignal.intValue += 1
+                        }
+                    }
 
                     val leafTarget: Float
                     val bodyTarget: Float
@@ -168,6 +192,104 @@ fun KokinaMascot(
         }
     }
 
+    // Tek sensörlü yerçekimi yaprak sarkaç yayı (LTPO uyumlu: hedefe oturunca tamamen uyur).
+    LaunchedEffect(isForeground, reduceMotion) {
+        if (!isForeground || reduceMotion) {
+            gravityLeafState.floatValue = 0f
+            return@LaunchedEffect
+        }
+
+        while (isActive) {
+            val initialTarget = snapshotFlow { gravityTargetDegProvider() }
+                .first { abs(it - gravityLeafState.floatValue) >= 0.5f }
+
+            var angle = gravityLeafState.floatValue
+            var vel = 0f
+            var lastFrameNanos = 0L
+            var settled = false
+            var currentTarget = initialTarget
+
+            while (isActive && !settled) {
+                withFrameNanos { frameNanos ->
+                    val dt = if (lastFrameNanos == 0L) {
+                        0.016f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    }
+                    lastFrameNanos = frameNanos
+                    currentTarget = gravityTargetDegProvider().coerceIn(-28f, 28f)
+
+                    val accel = 125f * (currentTarget - angle) - 14f * vel
+                    vel += accel * dt
+                    angle = (angle + vel * dt).coerceIn(-28f, 28f)
+                    gravityLeafState.floatValue = angle
+
+                    settled = abs(currentTarget - angle) < 0.08f && abs(vel) < 0.4f
+                }
+            }
+            gravityLeafState.floatValue = currentTarget
+        }
+    }
+
+    // "Yağ–Birik–Dur" kış karı efekt döngüsü (LTPO uyumlu: yalnızca aktifken kare çizer).
+    LaunchedEffect(isForeground, snowEnabled, reduceMotion) {
+        if (!isForeground || !snowEnabled || reduceMotion) {
+            snowEngine.reset()
+            snowDepthState.floatValue = 0f
+            snowFrameTick.longValue += 1L
+            return@LaunchedEffect
+        }
+
+        suspend fun runSnowFramesUntilIdle() {
+            var lastFrameNanos = 0L
+            while (isActive && snowEngine.isAnimating) {
+                withFrameNanos { frameNanos ->
+                    val dt = if (lastFrameNanos == 0L) {
+                        0.016f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                    }
+                    lastFrameNanos = frameNanos
+                    snowEngine.step(dt)
+                    snowDepthState.floatValue = snowEngine.snowDepth
+                    snowFrameTick.longValue = frameNanos
+                }
+            }
+        }
+
+        var lastShake = shakeSignalProvider()
+        var lastSwipe = swipeShedSignal.intValue
+
+        snowEngine.startBurst()
+        runSnowFramesUntilIdle()
+
+        while (isActive) {
+            val trigger: Pair<Int, Int>? = if (snowEngine.needsResnowAfterDelay) {
+                withTimeoutOrNull(3_500L) {
+                    snapshotFlow { shakeSignalProvider() to swipeShedSignal.intValue }
+                        .first { (s, w) -> s != lastShake || w != lastSwipe }
+                }
+            } else {
+                snapshotFlow { shakeSignalProvider() to swipeShedSignal.intValue }
+                    .first { (s, w) -> s != lastShake || w != lastSwipe }
+            }
+
+            if (trigger == null) {
+                snowEngine.startBurst()
+                runSnowFramesUntilIdle()
+            } else {
+                val (newShake, newSwipe) = trigger
+                val intensity = if (newShake != lastShake) 1.25f else 0.9f
+                lastShake = newShake
+                lastSwipe = newSwipe
+                snowEngine.triggerShed(intensity)
+                snowDepthState.floatValue = snowEngine.snowDepth
+                snowFrameTick.longValue += 1L
+                runSnowFramesUntilIdle()
+            }
+        }
+    }
+
     val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
 
     // LTPO uyumlu göz kırpma: 3–5 sn rastgele aralıklarla bir kez kırpar, sonra tamamen uyur.
@@ -189,12 +311,16 @@ fun KokinaMascot(
     val eyeArcPath = remember { Path() }
     val eyeClipPath = remember { Path() }
     val mouthPath = remember { Path() }
+    val topSnowCapPath = remember { Path() }
+    val leftLeafSnowPath = remember { Path() }
+    val rightLeafSnowPath = remember { Path() }
 
     val isRotten = effectiveMood == KokinaMood.ROTTEN
     val berryColor = if (isRotten) Color(0xFF7A3535) else Color(0xFFDC2626)
     val rottenSpotColor = Color(0xFF4F2020)
     val inkBlack = Color(0xFF14181C)
     val eyeWhite = Color(0xFFFFFFFF)
+    val snowWhite = Color(0xFFF8FAFC)
     val leafColor = if (isRotten) Color(0xFF6E683B) else Color(0xFF2EB872)
 
     Canvas(modifier = modifier) {
@@ -205,8 +331,11 @@ fun KokinaMascot(
         fun px(v: Float) = v * s
 
         val bodyTiltDeg = bodyTiltState.floatValue
-        val leafSwingDeg = leafSwingState.floatValue
+        val leafSwingDeg = (leafSwingState.floatValue + gravityLeafState.floatValue).coerceIn(-38f, 38f)
         val eyeSwipeUnits = eyeSwipeState.floatValue
+        val snowDepth = if (snowEnabled && !reduceMotion) snowDepthState.floatValue else 0f
+        @Suppress("UNUSED_VARIABLE")
+        val frameTick = snowFrameTick.longValue
         val blink = if (canBlink) blinkAnim.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
 
@@ -262,6 +391,37 @@ fun KokinaMascot(
             } else {
                 drawPath(path = leftLeafPath, color = leafColor)
                 drawPath(path = rightLeafPath, color = leafColor)
+
+                if (snowDepth > 0.02f) {
+                    val capThickness = 1.1f + 1.6f * snowDepth
+                    leftLeafSnowPath.reset()
+                    leftLeafSnowPath.moveTo(px(47f), px(81.5f))
+                    leftLeafSnowPath.lineTo(px(40f), px(75.5f))
+                    leftLeafSnowPath.lineTo(px(36f), px(79.5f))
+                    leftLeafSnowPath.lineTo(px(27f), px(76.5f))
+                    leftLeafSnowPath.lineTo(px(25f), px(81.0f))
+                    leftLeafSnowPath.lineTo(px(17f), px(83.6f))
+                    leftLeafSnowPath.lineTo(px(25f), px(81.0f + capThickness))
+                    leftLeafSnowPath.lineTo(px(27f), px(76.5f + capThickness))
+                    leftLeafSnowPath.lineTo(px(36f), px(79.5f + capThickness))
+                    leftLeafSnowPath.lineTo(px(40f), px(75.5f + capThickness))
+                    leftLeafSnowPath.close()
+                    drawPath(path = leftLeafSnowPath, color = snowWhite)
+
+                    rightLeafSnowPath.reset()
+                    rightLeafSnowPath.moveTo(px(53f), px(81.5f))
+                    rightLeafSnowPath.lineTo(px(60f), px(75.5f))
+                    rightLeafSnowPath.lineTo(px(64f), px(79.5f))
+                    rightLeafSnowPath.lineTo(px(73f), px(76.5f))
+                    rightLeafSnowPath.lineTo(px(75f), px(81.0f))
+                    rightLeafSnowPath.lineTo(px(83f), px(83.6f))
+                    rightLeafSnowPath.lineTo(px(75f), px(81.0f + capThickness))
+                    rightLeafSnowPath.lineTo(px(73f), px(76.5f + capThickness))
+                    rightLeafSnowPath.lineTo(px(64f), px(79.5f + capThickness))
+                    rightLeafSnowPath.lineTo(px(60f), px(75.5f + capThickness))
+                    rightLeafSnowPath.close()
+                    drawPath(path = rightLeafSnowPath, color = snowWhite)
+                }
             }
         }
 
@@ -274,6 +434,29 @@ fun KokinaMascot(
             scale(scaleX = sx, scaleY = sy, pivot = berryCenter) {
                 val berryRadius = px(34f)
                 drawCircle(color = berryColor, radius = berryRadius, center = berryCenter)
+
+                if (snowDepth > 0.02f) {
+                    val capDrop = px(3.0f + 5.0f * snowDepth)
+                    topSnowCapPath.reset()
+                    topSnowCapPath.moveTo(px(23f), px(21.5f))
+                    topSnowCapPath.cubicTo(
+                        px(32f), px(6.5f),
+                        px(68f), px(6.5f),
+                        px(77f), px(21.5f)
+                    )
+                    topSnowCapPath.cubicTo(
+                        px(67f), px(15.5f) + capDrop,
+                        px(59f), px(12.5f) + capDrop * 0.7f,
+                        px(50f), px(14.5f) + capDrop
+                    )
+                    topSnowCapPath.cubicTo(
+                        px(41f), px(12.5f) + capDrop * 0.7f,
+                        px(33f), px(15.5f) + capDrop,
+                        px(23f), px(21.5f)
+                    )
+                    topSnowCapPath.close()
+                    drawPath(path = topSnowCapPath, color = snowWhite)
+                }
 
                 if (isRotten) {
                     drawCircle(
@@ -469,6 +652,21 @@ fun KokinaMascot(
                     color = inkBlack,
                     style = Stroke(width = px(2.8f), cap = StrokeCap.Round)
                 )
+            }
+        }
+
+        if (snowEnabled && !reduceMotion && snowEngine.activeParticleCount > 0) {
+            for (i in 0 until snowEngine.maxParticles) {
+                val life = snowEngine.life[i]
+                if (life > 0f) {
+                    val maxL = snowEngine.maxLife[i].coerceAtLeast(0.01f)
+                    val scaleRatio = (life / maxL).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = snowWhite,
+                        radius = px(snowEngine.radius[i] * scaleRatio),
+                        center = Offset(px(snowEngine.px[i]), px(snowEngine.py[i]))
+                    )
+                }
             }
         }
     }

@@ -16,6 +16,7 @@ import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
 import com.kisisel.maruzkalma.domain.focus.FocusPreferences
 import com.kisisel.maruzkalma.domain.focus.FocusScheduleCalculator
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
+import com.kisisel.maruzkalma.domain.mascot.WinterSeasonHelper
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderJson
@@ -26,6 +27,7 @@ import com.kisisel.maruzkalma.domain.sync.SyncConfig
 import com.kisisel.maruzkalma.domain.sync.SyncJsonCodec
 import com.kisisel.maruzkalma.domain.update.UpdateCacheCodec
 import com.kisisel.maruzkalma.domain.update.UpdateCacheState
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -64,7 +66,9 @@ data class UserPreferences(
     val updateCache: UpdateCacheState = UpdateCacheState(),
     val itemUpdatedAtMillis: Map<String, Long> = emptyMap(),
     val deletedTaskIds: Map<String, Long> = emptyMap(),
-    val preferencesUpdatedAtMillis: Long = 0L
+    val preferencesUpdatedAtMillis: Long = 0L,
+    val mascotGravityEnabled: Boolean = true,
+    val winterSnowEnabled: Boolean = WinterSeasonHelper.isWinterMonth(LocalDate.now().monthValue)
 ) {
     companion object {
         const val RECOMMENDED_DAILY_TARGET = 150
@@ -103,6 +107,8 @@ class UserPreferencesRepository(context: Context) {
         val ITEM_UPDATED_AT_JSON = stringPreferencesKey("item_updated_at_json")
         val DELETED_TASK_IDS_JSON = stringPreferencesKey("deleted_task_ids_json")
         val PREFS_UPDATED_AT_MILLIS = longPreferencesKey("prefs_updated_at_millis")
+        val MASCOT_GRAVITY_ENABLED = booleanPreferencesKey("mascot_gravity_enabled")
+        val WINTER_SNOW_ENABLED = booleanPreferencesKey("winter_snow_enabled")
     }
 
     private val json = Json {
@@ -148,7 +154,10 @@ class UserPreferencesRepository(context: Context) {
                 updateCache = UpdateCacheCodec.decode(prefs[Keys.UPDATE_CACHE_JSON]),
                 itemUpdatedAtMillis = SyncJsonCodec.decodeLongMap(prefs[Keys.ITEM_UPDATED_AT_JSON]),
                 deletedTaskIds = SyncJsonCodec.decodeLongMap(prefs[Keys.DELETED_TASK_IDS_JSON]),
-                preferencesUpdatedAtMillis = prefs[Keys.PREFS_UPDATED_AT_MILLIS] ?: 0L
+                preferencesUpdatedAtMillis = prefs[Keys.PREFS_UPDATED_AT_MILLIS] ?: 0L,
+                mascotGravityEnabled = prefs[Keys.MASCOT_GRAVITY_ENABLED] ?: true,
+                winterSnowEnabled = prefs[Keys.WINTER_SNOW_ENABLED]
+                    ?: WinterSeasonHelper.isWinterMonth(LocalDate.now().monthValue)
             )
         }
 
@@ -187,6 +196,18 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
             prefs[Keys.PREFS_UPDATED_AT_MILLIS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setMascotGravityEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MASCOT_GRAVITY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWinterSnowEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.WINTER_SNOW_ENABLED] = enabled
         }
     }
 

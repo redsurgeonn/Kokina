@@ -1,5 +1,22 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.3 — 2026-12-11
+On dördüncü sürüm (`versionCode = 15`, `versionName = "1.3"`). Mevcut `v1.2` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Tek Sensörlü Yerçekimi Yaprak Fiziği & Sallama Algılama (`TYPE_ACCELEROMETER`)**:
+  - Jüroskop kullanılmadan yalnızca `TYPE_ACCELEROMETER` (`SENSOR_DELAY_UI`) dinlenir ve dinleyici yalnızca `HomeScreen` görünürken (`ON_RESUME` → `ON_PAUSE`) aktif kalır.
+  - Low-pass filtre telefonun yatay eğiminden zümrüt papyon yapraklara `±28°` sınırlı, `0.5°` ölü bölgeli (deadzone) yay sarkaç hareketi üretir; mevcut `v1.2` sekme kaydırma darbe açısıyla toplanarak çalışır ve hedefe oturunca animasyon durur (LTPO 1–10 Hz uyku koruması).
+  - High-pass filtre ani ivme sıçramalarını kısa cooldown ile yakalayıp kar dökülmesini tetikler.
+- **"Yağ–Birik–Dur" (Burst-and-Settle) Kış Karı Efekti (`KokinaMascot`)**:
+  - Açılışta (veya karlar tamamen silkelenip döküldükten 3.5 sn sonra) yalnızca 5 saniyelik hafif bir kar yağışı çalışır; `snowDepth` (`0f → 1f`) dolup kar şapkası/yaprak birikintisi oluşunca animasyon tamamen durur (0 FPS).
+  - Sekme kaydırma hızı veya sallama darbesiyle `snowDepth` azalır ve önceden ayrılmış 16 parçacıklık sabit `FloatArray` havuzundan (0 GC, önbellekli `Path`) mat beyaz kar tanecikleri ~700 ms içinde dökülüp kaybolur.
+  - Tüm fizik, `snowDepth` ve parçacık okumaları yalnızca `KokinaMascot` `Canvas` DrawScope içinde yapılır (sıfır Recomposition).
+- **Ayarlar & Sistem Uyumu**:
+  - Görünüm bölümüne **"Maskot Hareketi (Yerçekimi)"** ve **"Kış Karı Efekti"** (Aralık–Şubat varsayılan açık, diğer aylarda varsayılan kapalı) anahtarları eklendi.
+  - Pil Tasarrufu (`PowerManager.isPowerSaveMode`) veya "Animasyonları Kaldır" (`ANIMATOR_DURATION_SCALE == 0f`) açıkken sensör ve kar parçacıkları otomatik devre dışı kalır.
+- **Birim Testleri**: `MascotMotionEngineTest` ve `WinterSnowEngineTest` eklendi.
+
 ## v1.2 — 2026-12-09
 On üçüncü sürüm (`versionCode = 14`, `versionName = "1.2"`). Mevcut `v1.1` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

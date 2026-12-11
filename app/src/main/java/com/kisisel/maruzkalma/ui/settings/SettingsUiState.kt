@@ -24,5 +24,7 @@ data class SettingsUiState(
     val realtimeState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
     val updateCache: UpdateCacheState = UpdateCacheState(),
     val isBusy: Boolean = false,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val mascotGravityEnabled: Boolean = true,
+    val winterSnowEnabled: Boolean = false
 )

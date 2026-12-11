@@ -68,5 +68,7 @@ data class HomeUiState(
     val editorFlow: ActiveEditorFlow? = null,
     val availableUpdateTag: String? = null,
     val availableUpdateUrl: String? = null,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val mascotGravityEnabled: Boolean = true,
+    val winterSnowEnabled: Boolean = false
 )

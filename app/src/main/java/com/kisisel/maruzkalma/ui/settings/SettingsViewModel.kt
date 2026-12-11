@@ -55,7 +55,9 @@ class SettingsViewModel(
             realtimeState = realtimeState,
             updateCache = prefs.updateCache,
             isBusy = transient.isBusy,
-            snackbarMessage = transient.snackbarMessage
+            snackbarMessage = transient.snackbarMessage,
+            mascotGravityEnabled = prefs.mascotGravityEnabled,
+            winterSnowEnabled = prefs.winterSnowEnabled
         )
     }.stateIn(
         scope = viewModelScope,
@@ -67,6 +69,18 @@ class SettingsViewModel(
         viewModelScope.launch {
             preferencesRepository.setThemeMode(mode)
             syncManager.scheduleDebouncedSync()
+        }
+    }
+
+    fun setMascotGravityEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setMascotGravityEnabled(enabled)
+        }
+    }
+
+    fun setWinterSnowEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setWinterSnowEnabled(enabled)
         }
     }
 

@@ -248,6 +248,20 @@ fun SettingsScreen(
                         onSelect = viewModel::setThemeMode,
                         labelProvider = { it.labelTr }
                     )
+                    HorizontalDivider(color = tactile.cardBorder)
+                    MascotSwitchRow(
+                        title = "Maskot Hareketi (Yerçekimi)",
+                        subtitle = "Telefon eğimine göre yaprak sarkaç hareketi",
+                        checked = state.mascotGravityEnabled,
+                        onCheckedChange = viewModel::setMascotGravityEnabled
+                    )
+                    HorizontalDivider(color = tactile.cardBorder)
+                    MascotSwitchRow(
+                        title = "Kış Karı Efekti",
+                        subtitle = "Aralık–Şubat arası varsayılan açık; sallayarak silkelenebilir",
+                        checked = state.winterSnowEnabled,
+                        onCheckedChange = viewModel::setWinterSnowEnabled
+                    )
                 }
             }
 
@@ -951,6 +965,42 @@ private fun NotificationSettingRow(
 
 private fun formatTime(hour: Int, minute: Int): String {
     return "%02d:%02d".format(hour, minute)
+}
+
+@Composable
+private fun MascotSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val tactile = LocalTactileColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tactile.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tactile.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
 }
 
 private fun copyTextToClipboard(

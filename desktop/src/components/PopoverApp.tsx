@@ -1046,7 +1046,7 @@ export const PopoverApp: React.FC = () => {
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: 4 }}>
               <div>
-                <div style={{ fontWeight: 700, fontSize: 12.5 }}>Kış Karı Efekti</div>
+                <div style={{ fontWeight: 700, fontSize: 12.5 }}>Kış Efekti (Bere & Kar)</div>
                 <div style={{ fontSize: 11, color: "var(--on-muted)" }}>Aralık–Şubat arası varsayılan açık</div>
               </div>
               <button

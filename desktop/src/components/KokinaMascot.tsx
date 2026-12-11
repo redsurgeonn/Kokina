@@ -15,16 +15,30 @@ interface KokinaMascotProps {
   onClick?: () => void;
 }
 
-const MAX_SNOW_PARTICLES = 16;
-const BURST_DURATION_SEC = 5.0;
-const RESNOW_DELAY_MS = 3500;
+const MAX_SNOW_PARTICLES = 14;
+const FIELD_SIZE = 175; // 48px layoutta ~84px hayali kare alan (~1.75x)
+const FIELD_ORIGIN = 50 - FIELD_SIZE * 0.5;
+const IDLE_SLEEP_SEC = 19.5;
+const IDLE_FADE_SEC = 2.0;
 const SNOW_WHITE = "#F8FAFC";
 const PARTICLE_INDICES = Array.from({ length: MAX_SNOW_PARTICLES }, (_, i) => i);
 
+function smoothstep01(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+function edgeFadeAlpha(u: number, v: number, margin = 0.25): number {
+  const dx = Math.min(u, 1 - u);
+  const dy = Math.min(v, 1 - v);
+  if (dx <= 0 || dy <= 0) return 0;
+  return smoothstep01(dx / margin) * smoothstep01(dy / margin);
+}
+
 /**
- * Android v1.3 KokinaMascot ile birebir geometri + sıfır React re-render'lı
- * 0-FPS uyku korumalı requestAnimationFrame göz kırpma, 360° göz dönmesi,
- * sekme kaydırma fiziği ve "Yağ–Birik–Dur" kış karı efekti.
+ * Kokina v1.5.2 maskotu: sıfır React re-render'lı, 0-FPS uyku korumalı requestAnimationFrame
+ * göz kırpma, 360° göz dönmesi, sekme kaydırma fiziği, hareketli ponponlu yılbaşı beresi
+ * ve görünmez kenardan eriyen mikro kar alanı.
  */
 export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   mood,
@@ -43,14 +57,11 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
   const leafGroupRef = useRef<SVGGElement | null>(null);
   const bodyGroupRef = useRef<SVGGElement | null>(null);
+  const pomPomGroupRef = useRef<SVGGElement | null>(null);
   const leftPupilGroupRef = useRef<SVGGElement | null>(null);
   const rightPupilGroupRef = useRef<SVGGElement | null>(null);
   const leftBlinkRef = useRef<SVGRectElement | null>(null);
   const rightBlinkRef = useRef<SVGRectElement | null>(null);
-
-  const topSnowCapRef = useRef<SVGPathElement | null>(null);
-  const leftLeafSnowRef = useRef<SVGPathElement | null>(null);
-  const rightLeafSnowRef = useRef<SVGPathElement | null>(null);
   const particleRefs = useRef<(SVGCircleElement | null)[]>([]);
 
   const spinStartRef = useRef<number | null>(null);
@@ -58,7 +69,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   const lastShedTriggerRef = useRef(shedTrigger);
   const fallbackSwipeRef = useRef(swipeProgress);
   const wakeFnRef = useRef<(() => void) | null>(null);
-  const shedFnRef = useRef<((intensity: number) => void) | null>(null);
+  const impulseFnRef = useRef<((wind: number, pomVel: number) => void) | null>(null);
 
   const physRef = useRef({
     tilt: 0,
@@ -67,25 +78,26 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
     leafVel: 0,
     eye: 0,
     eyeVel: 0,
+    pomPom: 0,
+    pomPomVel: 0,
     prevSwipe: 0,
-    lastSwipeShedMs: 0,
     lastTime: 0,
   });
 
   const snowRef = useRef({
-    phase: "IDLE" as "IDLE" | "SNOWING" | "SETTLED",
-    depth: 0,
-    burstElapsed: 0,
-    spawnAccum: 0,
-    activeCount: 0,
-    needsResnow: false,
-    px: new Float32Array(MAX_SNOW_PARTICLES),
-    py: new Float32Array(MAX_SNOW_PARTICLES),
-    vx: new Float32Array(MAX_SNOW_PARTICLES),
-    vy: new Float32Array(MAX_SNOW_PARTICLES),
+    initialized: false,
+    sleeping: true,
+    inactivitySec: 0,
+    elapsedSec: 0,
+    globalAlpha: 0,
+    windVx: 0,
+    u: new Float32Array(MAX_SNOW_PARTICLES),
+    v: new Float32Array(MAX_SNOW_PARTICLES),
+    fallSpeed: new Float32Array(MAX_SNOW_PARTICLES),
     rad: new Float32Array(MAX_SNOW_PARTICLES),
-    life: new Float32Array(MAX_SNOW_PARTICLES),
-    maxLife: new Float32Array(MAX_SNOW_PARTICLES),
+    swayPhase: new Float32Array(MAX_SNOW_PARTICLES),
+    swayFreq: new Float32Array(MAX_SNOW_PARTICLES),
+    swayAmp: new Float32Array(MAX_SNOW_PARTICLES),
   });
 
   useEffect(() => {
@@ -104,29 +116,39 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   useEffect(() => {
     if (shedTrigger !== lastShedTriggerRef.current) {
       lastShedTriggerRef.current = shedTrigger;
-      shedFnRef.current?.(1.25);
+      impulseFnRef.current?.(0.75, 130);
     }
   }, [shedTrigger]);
 
   useEffect(() => {
     let rafId = 0;
     let blinkTimeoutId = 0;
-    let resnowTimeoutId = 0;
     let blinkStartMs: number | null = null;
-    const isRottenMood = effectiveMood === "ROTTEN";
     const canBlink = effectiveMood === "CALM" || effectiveMood === "EMPATHETIC";
     const naturalDx = effectiveMood === "FOCUSED" ? 1.0 : effectiveMood === "EMPATHETIC" ? 0 : 1.2;
     const naturalDy = effectiveMood === "FOCUSED" ? 0.4 : effectiveMood === "EMPATHETIC" ? 0.8 : -0.8;
     const baseAngle = Math.atan2(naturalDy, naturalDx);
     const naturalR = Math.hypot(naturalDx, naturalDy);
     const maxR = 3.8;
+    const pxToViewBox = 100 / Math.max(16, size);
 
-    const clearSnowTimers = () => {
-      if (resnowTimeoutId) {
-        window.clearTimeout(resnowTimeoutId);
-        resnowTimeoutId = 0;
+    const initSnowParticles = () => {
+      const sn = snowRef.current;
+      for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
+        sn.u[i] = 0.06 + Math.random() * 0.88;
+        sn.v[i] = Math.random();
+        sn.fallSpeed[i] = 0.10 + Math.random() * 0.08;
+        sn.rad[i] = (1.2 + Math.random() * 1.0) * pxToViewBox;
+        sn.swayPhase[i] = Math.random() * Math.PI * 2;
+        sn.swayFreq[i] = 1.2 + Math.random() * 1.0;
+        sn.swayAmp[i] = 0.025 + Math.random() * 0.03;
       }
+      sn.initialized = true;
     };
+
+    if (!snowRef.current.initialized) {
+      initSnowParticles();
+    }
 
     const clearBlinkTimer = () => {
       if (blinkTimeoutId) {
@@ -142,91 +164,22 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       return [nextPos, nextVel] as const;
     };
 
-    const spawnShedParticle = (i: number) => {
-      const sn = snowRef.current;
-      const fromBerry = Math.random() < 0.5;
-      if (fromBerry) {
-        sn.px[i] = 22 + Math.random() * 56;
-        sn.py[i] = 9 + Math.random() * 9;
-      } else {
-        sn.px[i] = 18 + Math.random() * 64;
-        sn.py[i] = 76 + Math.random() * 8;
-      }
-      sn.vx[i] = -28 + Math.random() * 56;
-      sn.vy[i] = -14 + Math.random() * 24;
-      sn.rad[i] = 1.6 + Math.random() * 1.2;
-      const ttl = 0.55 + Math.random() * 0.15;
-      sn.life[i] = ttl;
-      sn.maxLife[i] = ttl;
-    };
-
-    const spawnFallingFlake = () => {
-      const sn = snowRef.current;
-      for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-        if (sn.life[i] <= 0) {
-          sn.px[i] = 15 + Math.random() * 70;
-          sn.py[i] = Math.random() * 8;
-          sn.vx[i] = -8 + Math.random() * 16;
-          sn.vy[i] = 28 + Math.random() * 17;
-          sn.rad[i] = 1.4 + Math.random() * 1.0;
-          const ttl = 0.55 + Math.random() * 0.2;
-          sn.life[i] = ttl;
-          sn.maxLife[i] = ttl;
-          break;
-        }
-      }
-    };
-
     const applySnowDom = () => {
       const sn = snowRef.current;
-      const depth = snowEnabled ? sn.depth : 0;
-
-      if (topSnowCapRef.current) {
-        if (depth > 0.02) {
-          const capDrop = 3.0 + 5.0 * depth;
-          const d =
-            `M 23 21.5 ` +
-            `C 32 6.5 68 6.5 77 21.5 ` +
-            `C 67 ${(15.5 + capDrop).toFixed(2)} 59 ${(12.5 + capDrop * 0.7).toFixed(2)} 50 ${(14.5 + capDrop).toFixed(2)} ` +
-            `C 41 ${(12.5 + capDrop * 0.7).toFixed(2)} 33 ${(15.5 + capDrop).toFixed(2)} 23 21.5 Z`;
-          topSnowCapRef.current.setAttribute("d", d);
-          topSnowCapRef.current.setAttribute("visibility", "visible");
-        } else {
-          topSnowCapRef.current.setAttribute("visibility", "hidden");
-        }
-      }
-
-      if (leftLeafSnowRef.current && rightLeafSnowRef.current) {
-        if (depth > 0.02 && !isRottenMood) {
-          const t = 1.1 + 1.6 * depth;
-          leftLeafSnowRef.current.setAttribute(
-            "d",
-            `M 47 81.5 L 40 75.5 L 36 79.5 L 27 76.5 L 25 81.0 L 17 83.6 ` +
-              `L 25 ${(81.0 + t).toFixed(2)} L 27 ${(76.5 + t).toFixed(2)} L 36 ${(79.5 + t).toFixed(2)} L 40 ${(75.5 + t).toFixed(2)} Z`
-          );
-          rightLeafSnowRef.current.setAttribute(
-            "d",
-            `M 53 81.5 L 60 75.5 L 64 79.5 L 73 76.5 L 75 81.0 L 83 83.6 ` +
-              `L 75 ${(81.0 + t).toFixed(2)} L 73 ${(76.5 + t).toFixed(2)} L 64 ${(79.5 + t).toFixed(2)} L 60 ${(75.5 + t).toFixed(2)} Z`
-          );
-          leftLeafSnowRef.current.setAttribute("visibility", "visible");
-          rightLeafSnowRef.current.setAttribute("visibility", "visible");
-        } else {
-          leftLeafSnowRef.current.setAttribute("visibility", "hidden");
-          rightLeafSnowRef.current.setAttribute("visibility", "hidden");
-        }
-      }
-
+      const show = snowEnabled && !paused && !document.hidden && sn.globalAlpha > 0.005;
       for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
         const el = particleRefs.current[i];
         if (!el) continue;
-        const life = snowEnabled ? sn.life[i] : 0;
-        if (life > 0) {
-          const maxL = Math.max(0.01, sn.maxLife[i]);
-          const r = sn.rad[i] * Math.max(0, Math.min(1, life / maxL));
-          el.setAttribute("cx", sn.px[i].toFixed(2));
-          el.setAttribute("cy", sn.py[i].toFixed(2));
-          el.setAttribute("r", r.toFixed(2));
+        if (!show) {
+          el.setAttribute("visibility", "hidden");
+          continue;
+        }
+        const alpha = edgeFadeAlpha(sn.u[i], sn.v[i], 0.25) * sn.globalAlpha;
+        if (alpha > 0.005) {
+          el.setAttribute("cx", (FIELD_ORIGIN + sn.u[i] * FIELD_SIZE).toFixed(2));
+          el.setAttribute("cy", (FIELD_ORIGIN + sn.v[i] * FIELD_SIZE).toFixed(2));
+          el.setAttribute("r", sn.rad[i].toFixed(2));
+          el.setAttribute("fill-opacity", alpha.toFixed(3));
           el.setAttribute("visibility", "visible");
         } else {
           el.setAttribute("visibility", "hidden");
@@ -234,7 +187,14 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       }
     };
 
-    const applyDom = (tilt: number, leafSwing: number, eyeSwipe: number, blink: number, orbitDeg: number) => {
+    const applyDom = (
+      tilt: number,
+      leafSwing: number,
+      eyeSwipe: number,
+      pomPomAngle: number,
+      blink: number,
+      orbitDeg: number
+    ) => {
       const squashAmt = Math.abs(tilt) / 12;
       const sx = 1 + squashAmt * 0.045;
       const sy = 1 - squashAmt * 0.035;
@@ -247,6 +207,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           "transform",
           `translate(50 42) rotate(${tilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-50 -42)`
         );
+      }
+      if (pomPomGroupRef.current) {
+        pomPomGroupRef.current.setAttribute("transform", `rotate(${pomPomAngle.toFixed(2)} 88 11)`);
       }
 
       const orbitRad = (orbitDeg * Math.PI) / 180;
@@ -264,52 +227,6 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       if (rightBlinkRef.current) rightBlinkRef.current.setAttribute("height", blinkH);
 
       applySnowDom();
-    };
-
-    const scheduleResnowIfNeeded = () => {
-      const sn = snowRef.current;
-      if (!snowEnabled || paused || document.hidden || !sn.needsResnow || resnowTimeoutId) return;
-      resnowTimeoutId = window.setTimeout(() => {
-        resnowTimeoutId = 0;
-        if (!paused && !document.hidden && snowEnabled) {
-          sn.phase = "SNOWING";
-          sn.burstElapsed = 0;
-          sn.spawnAccum = 0;
-          sn.needsResnow = false;
-          wake();
-        }
-      }, RESNOW_DELAY_MS);
-    };
-
-    const triggerShed = (intensity: number) => {
-      const sn = snowRef.current;
-      if (!snowEnabled || paused || document.hidden || sn.depth <= 0.02) return;
-      clearSnowTimers();
-      const clamped = Math.max(0, Math.min(1.5, intensity));
-      sn.depth = Math.max(0, sn.depth - (0.38 + 0.22 * clamped));
-      if (sn.depth <= 0.02) {
-        sn.depth = 0;
-        sn.phase = "IDLE";
-        sn.needsResnow = true;
-      }
-
-      const count = Math.max(12, Math.min(MAX_SNOW_PARTICLES, Math.floor(12 + clamped * 4)));
-      let spawned = 0;
-      for (let i = 0; i < MAX_SNOW_PARTICLES && spawned < count; i++) {
-        if (sn.life[i] <= 0) {
-          spawnShedParticle(i);
-          spawned++;
-        }
-      }
-      let slot = 0;
-      while (spawned < count && slot < MAX_SNOW_PARTICLES) {
-        spawnShedParticle(slot);
-        spawned++;
-        slot++;
-      }
-      sn.activeCount = count;
-      scheduleResnowIfNeeded();
-      wake();
     };
 
     const scheduleNextBlink = () => {
@@ -341,18 +258,24 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       const swipeDelta = targetSwipe - p.prevSwipe;
       p.prevSwipe = targetSwipe;
 
-      if (snowEnabled && Math.abs(swipeDelta / dt) > 1.8 && now - p.lastSwipeShedMs >= 250) {
-        p.lastSwipeShedMs = now;
-        triggerShed(0.9);
+      const sn = snowRef.current;
+      if (snowEnabled && Math.abs(swipeDelta / dt) > 0.4) {
+        const swipeSpeed = Math.max(-3, Math.min(3, -swipeDelta / dt));
+        sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + swipeSpeed * 0.28));
+        sn.inactivitySec = 0;
+        sn.sleeping = false;
+        p.pomPomVel = Math.max(-220, Math.min(220, p.pomPomVel + Math.max(-140, Math.min(140, -swipeDelta * 260))));
       }
 
       [p.tilt, p.tiltVel] = stepSpring(p.tilt, p.tiltVel, targetSwipe * 12, 180, 14, dt);
       [p.leaf, p.leafVel] = stepSpring(p.leaf, p.leafVel, -targetSwipe * 18, 95, 7.5, dt);
       [p.eye, p.eyeVel] = stepSpring(p.eye, p.eyeVel, targetSwipe * 3.6, 160, 13, dt);
+      [p.pomPom, p.pomPomVel] = stepSpring(p.pomPom, p.pomPomVel, -targetSwipe * 16, 95, 8.5, dt);
 
       const cleanTilt = Math.abs(p.tilt) < 0.02 && Math.abs(targetSwipe) < 0.01 ? 0 : p.tilt;
       const cleanLeaf = Math.abs(p.leaf) < 0.02 && Math.abs(targetSwipe) < 0.01 ? 0 : p.leaf;
       const cleanEye = Math.abs(p.eye) < 0.01 && Math.abs(targetSwipe) < 0.01 ? 0 : p.eye;
+      const cleanPom = Math.abs(p.pomPom) < 0.02 && Math.abs(targetSwipe) < 0.01 ? 0 : p.pomPom;
 
       let blink = 0;
       if (canBlink && blinkStartMs !== null) {
@@ -382,42 +305,36 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         }
       }
 
-      // Step winter snow state
-      const sn = snowRef.current;
-      if (snowEnabled) {
-        if (sn.phase === "SNOWING") {
-          sn.burstElapsed += dt;
-          sn.depth = Math.min(1, sn.depth + dt / BURST_DURATION_SEC);
-          sn.spawnAccum += dt;
-          while (sn.spawnAccum >= 0.22 && sn.burstElapsed < BURST_DURATION_SEC - 0.6) {
-            sn.spawnAccum -= 0.22;
-            spawnFallingFlake();
-          }
-          if (sn.burstElapsed >= BURST_DURATION_SEC) {
-            sn.depth = 1;
-            sn.phase = "SETTLED";
-          }
-        }
-        let active = 0;
-        for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
-          const rem = sn.life[i];
-          if (rem > 0) {
-            const nextL = rem - dt;
-            if (nextL <= 0) {
-              sn.life[i] = 0;
-            } else {
-              sn.life[i] = nextL;
-              sn.vy[i] += 95 * dt;
-              sn.px[i] += sn.vx[i] * dt;
-              sn.py[i] += sn.vy[i] * dt;
-              active++;
+      if (snowEnabled && !sn.sleeping) {
+        sn.elapsedSec += dt;
+        sn.inactivitySec += dt;
+        if (sn.inactivitySec >= IDLE_SLEEP_SEC) {
+          sn.sleeping = true;
+          sn.globalAlpha = 0;
+        } else {
+          const fadeStart = IDLE_SLEEP_SEC - IDLE_FADE_SEC;
+          sn.globalAlpha =
+            sn.inactivitySec >= fadeStart
+              ? 1 - smoothstep01((sn.inactivitySec - fadeStart) / IDLE_FADE_SEC)
+              : Math.min(1, sn.globalAlpha + dt * 2.5);
+
+          sn.windVx *= 1 - Math.min(1, 3.2 * dt);
+          if (Math.abs(sn.windVx) < 0.005) sn.windVx = 0;
+
+          for (let i = 0; i < MAX_SNOW_PARTICLES; i++) {
+            sn.v[i] += sn.fallSpeed[i] * dt;
+            if (sn.v[i] > 1) {
+              sn.v[i] -= 1;
+              sn.u[i] = 0.06 + Math.random() * 0.88;
             }
+            sn.u[i] += (Math.sin(sn.elapsedSec * sn.swayFreq[i] + sn.swayPhase[i]) * sn.swayAmp[i] + sn.windVx) * dt;
+            if (sn.u[i] < 0) sn.u[i] += 1;
+            else if (sn.u[i] > 1) sn.u[i] -= 1;
           }
         }
-        sn.activeCount = active;
       }
 
-      applyDom(cleanTilt, cleanLeaf, cleanEye, blink, orbitDeg);
+      applyDom(cleanTilt, cleanLeaf, cleanEye, cleanPom, blink, orbitDeg);
 
       const springSettled =
         Math.abs(targetSwipe) < 0.01 &&
@@ -426,9 +343,11 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         Math.abs(p.leaf) < 0.02 &&
         Math.abs(p.leafVel) < 0.3 &&
         Math.abs(p.eye) < 0.01 &&
-        Math.abs(p.eyeVel) < 0.2;
+        Math.abs(p.eyeVel) < 0.2 &&
+        Math.abs(p.pomPom) < 0.02 &&
+        Math.abs(p.pomPomVel) < 0.3;
 
-      const snowAnimating = snowEnabled && (sn.phase === "SNOWING" || sn.activeCount > 0);
+      const snowAnimating = snowEnabled && !sn.sleeping;
       const stillAnimating =
         !springSettled || spinStartRef.current !== null || blinkStartMs !== null || snowAnimating;
 
@@ -437,14 +356,16 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       } else {
         rafId = 0;
         p.lastTime = 0;
-        if (cleanTilt !== p.tilt || cleanLeaf !== p.leaf || cleanEye !== p.eye) {
+        if (cleanTilt !== p.tilt || cleanLeaf !== p.leaf || cleanEye !== p.eye || cleanPom !== p.pomPom) {
           p.tilt = 0;
           p.tiltVel = 0;
           p.leaf = 0;
           p.leafVel = 0;
           p.eye = 0;
           p.eyeVel = 0;
-          applyDom(0, 0, 0, 0, 0);
+          p.pomPom = 0;
+          p.pomPomVel = 0;
+          applyDom(0, 0, 0, 0, 0, 0);
         }
       }
     };
@@ -456,52 +377,48 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       }
     };
 
-    wakeFnRef.current = wake;
-    shedFnRef.current = triggerShed;
-    if (swipeWakeRef) swipeWakeRef.current = wake;
-
-    const resetSnowState = () => {
-      clearSnowTimers();
+    const triggerImpulse = (wind: number, pomVel: number) => {
       const sn = snowRef.current;
-      sn.phase = "IDLE";
-      sn.depth = 0;
-      sn.burstElapsed = 0;
-      sn.spawnAccum = 0;
-      sn.activeCount = 0;
-      sn.needsResnow = false;
-      sn.life.fill(0);
+      const p = physRef.current;
+      if (snowEnabled && !paused && !document.hidden) {
+        sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + wind));
+        sn.inactivitySec = 0;
+        sn.sleeping = false;
+        p.pomPomVel = Math.max(-220, Math.min(220, p.pomPomVel + pomVel));
+        wake();
+      }
     };
 
+    wakeFnRef.current = wake;
+    impulseFnRef.current = triggerImpulse;
+    if (swipeWakeRef) swipeWakeRef.current = wake;
+
     const startOrStop = () => {
+      const sn = snowRef.current;
       if (paused || document.hidden) {
         if (rafId !== 0) {
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
         clearBlinkTimer();
-        clearSnowTimers();
         blinkStartMs = null;
         physRef.current.lastTime = 0;
+        applySnowDom();
         return;
       }
 
       if (snowEnabled) {
-        if (snowRef.current.phase === "IDLE" && !snowRef.current.needsResnow) {
-          snowRef.current.phase = "SNOWING";
-          snowRef.current.burstElapsed = 0;
-          snowRef.current.spawnAccum = 0;
-        } else {
-          scheduleResnowIfNeeded();
-        }
+        sn.inactivitySec = 0;
+        sn.sleeping = false;
       } else {
-        resetSnowState();
+        sn.sleeping = true;
+        sn.globalAlpha = 0;
+        sn.windVx = 0;
       }
 
-      applyDom(0, 0, 0, 0, 0);
+      applyDom(0, 0, 0, 0, 0, 0);
       scheduleNextBlink();
-      if (snowEnabled && (snowRef.current.phase === "SNOWING" || snowRef.current.activeCount > 0)) {
-        wake();
-      }
+      if (snowEnabled) wake();
     };
 
     startOrStop();
@@ -512,17 +429,17 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       document.removeEventListener("visibilitychange", onVisChange);
       if (rafId !== 0) cancelAnimationFrame(rafId);
       clearBlinkTimer();
-      clearSnowTimers();
       wakeFnRef.current = null;
-      shedFnRef.current = null;
+      impulseFnRef.current = null;
       if (swipeWakeRef) swipeWakeRef.current = null;
       physRef.current.lastTime = 0;
     };
-  }, [effectiveMood, paused, snowEnabled, swipeRef, swipeWakeRef]);
+  }, [effectiveMood, paused, snowEnabled, size, swipeRef, swipeWakeRef]);
 
   const isRotten = effectiveMood === "ROTTEN";
   const berryColor = isRotten ? "#7A3535" : "#DC2626";
   const leafColor = isRotten ? "#6E683B" : "#2EB872";
+  const beanieStroke = (1.5 * (100 / Math.max(16, size))).toFixed(2);
 
   const mouthPath =
     effectiveMood === "FOCUSED"
@@ -540,10 +457,16 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       width={size}
       height={size}
       viewBox="0 0 100 100"
-      onClick={onClick}
-      style={{ cursor: onClick ? "pointer" : "default", flexShrink: 0 }}
+      onClick={() => {
+        impulseFnRef.current?.(0.7, 125);
+        onClick?.();
+      }}
+      onMouseEnter={() => {
+        impulseFnRef.current?.(0.4, 85);
+      }}
+      style={{ cursor: onClick ? "pointer" : "default", flexShrink: 0, overflow: "visible" }}
     >
-      {/* Sap & Papyon Yapraklar (ikincil yay ataletiyle salınır) */}
+      {/* Sap & Papyon Yapraklar */}
       <g ref={leafGroupRef} style={{ willChange: "transform" }}>
         <line x1="50" y1="74" x2="50" y2="87" stroke={leafColor} strokeWidth="5.6" strokeLinecap="round" />
         <polygon
@@ -556,14 +479,11 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           transform={isRotten ? "rotate(14 50 84)" : undefined}
           points="50,82.5 60,75.5 64,79.5 73,76.5 75,81 84,84 75,87 73,91.5 64,88.5 60,92.5 50,85.5"
         />
-        <path ref={leftLeafSnowRef} fill={SNOW_WHITE} visibility="hidden" />
-        <path ref={rightLeafSnowRef} fill={SNOW_WHITE} visibility="hidden" />
       </g>
 
-      {/* Gövde + Yüz (kaydırma ivmesiyle ±12° eğim + hafif squash-stretch) */}
+      {/* Gövde + Yüz + Mat 3D Yılbaşı Beresi */}
       <g ref={bodyGroupRef} style={{ willChange: "transform" }}>
         <circle cx="50" cy="42" r="34" fill={berryColor} />
-        <path ref={topSnowCapRef} fill={SNOW_WHITE} visibility="hidden" />
 
         {isRotten && (
           <>
@@ -647,9 +567,48 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         ))}
 
         <path d={mouthPath} fill="none" stroke="#14181C" strokeWidth="2.8" strokeLinecap="round" />
+
+        {snowEnabled && !isRotten && (
+          <g transform="rotate(12 50 42)">
+            <path
+              d="M 17.8 21.9 C 15 0 50 -14 76 -1 Q 90 5 90 14 C 88 18 84 20 82.2 21.9 Z"
+              fill="#E11D2E"
+            />
+            <path
+              d="M 70 -2 Q 88 4 89.5 14 C 88 18 84 20 82.2 21.9 Q 84 8 70 -2 Z"
+              fill="#B91C1C"
+            />
+            <path
+              d="M 17.8 21.9 C 15 0 50 -14 76 -1 Q 90 5 90 14 C 88 18 84 20 82.2 21.9 Z"
+              fill="none"
+              stroke="#14181C"
+              strokeWidth={beanieStroke}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M 17.8 21.9 A 38 38 0 0 1 82.2 21.9 L 72.9 27.7 A 27 27 0 0 0 27.1 27.7 Z"
+              fill="#F6F4EF"
+              stroke="#14181C"
+              strokeWidth={beanieStroke}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <g ref={pomPomGroupRef} style={{ willChange: "transform" }}>
+              <circle
+                cx="88"
+                cy="16.5"
+                r="6.5"
+                fill="#F6F4EF"
+                stroke="#14181C"
+                strokeWidth={beanieStroke}
+              />
+            </g>
+          </g>
+        )}
       </g>
 
-      {/* Önceden ayrılmış 16 parçacıklık mat kar taneciği havuzu */}
+      {/* Görünmez kare alanlı 14 parçacıklık mikro kar havuzu */}
       <g>
         {PARTICLE_INDICES.map((i) => (
           <circle

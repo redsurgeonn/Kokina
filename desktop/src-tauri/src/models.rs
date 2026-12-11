@@ -305,7 +305,7 @@ fn default_schema_version() -> i32 {
     1
 }
 fn default_app_version() -> String {
-    "1.3.0".to_string()
+    "1.5.2".to_string()
 }
 
 impl Default for KokinaSyncPayload {
@@ -313,7 +313,7 @@ impl Default for KokinaSyncPayload {
         Self {
             schema_version: 1,
             exported_at_epoch_ms: 0,
-            app_version_name: "1.3.0".to_string(),
+            app_version_name: "1.5.2".to_string(),
             tasks: Vec::new(),
             task_logs: Vec::new(),
             preferences: KokinaSyncPreferencesDto::default(),

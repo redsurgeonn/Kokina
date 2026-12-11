@@ -2163,3 +2163,28 @@ pub fn run() {
         }
     });
 }
+
+#[cfg(test)]
+mod icon_tests {
+    use tauri::image::Image;
+
+    fn assert_transparent_corners(bytes: &[u8], expected_size: u32) {
+        let img = Image::from_bytes(bytes).expect("PNG decode failed");
+        assert_eq!(img.width(), expected_size);
+        assert_eq!(img.height(), expected_size);
+        let w = img.width() as usize;
+        let h = img.height() as usize;
+        let rgba = img.rgba();
+        let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)];
+        for (x, y) in corners {
+            let alpha = rgba[(y * w + x) * 4 + 3];
+            assert_eq!(alpha, 0, "corner ({x}, {y}) alpha must be 0");
+        }
+    }
+
+    #[test]
+    fn icons_have_transparent_corners() {
+        assert_transparent_corners(include_bytes!("../icons/32x32.png"), 32);
+        assert_transparent_corners(include_bytes!("../icons/128x128.png"), 128);
+    }
+}

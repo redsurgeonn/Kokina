@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 pub const LATEST_RELEASE_URL: &str = "https://github.com/redsurgeonn/Kokina/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "1.3.0";
-pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.3";
+pub const CURRENT_APP_VERSION: &str = "1.5.2";
+pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.5.2";
 const GITHUB_HOST: &str = "https://github.com";
 const RELEASES_TAG_SEGMENT: &str = "/releases/tag/";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;

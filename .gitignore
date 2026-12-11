@@ -29,3 +29,12 @@ desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+
+# Local tooling, AI context & env secrets
+.codegraph/
+.agent/
+.claude/
+ARCHITECTURE.md
+AGENTS.md
+.env
+.env.*

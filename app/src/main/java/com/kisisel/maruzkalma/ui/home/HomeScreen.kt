@@ -1,4 +1,4 @@
-package com.kisisel.maruzkalma.ui.home
+﻿package com.kisisel.maruzkalma.ui.home
 
 import android.app.Activity
 import android.content.Context
@@ -332,7 +332,7 @@ fun HomeScreen(
                                     if (effectiveGravityEnabled) gravityTargetDegState.floatValue else 0f
                                 },
                                 shakeSignalProvider = { shakeSignalState.intValue },
-                                snowEnabled = effectiveSnowEnabled,
+                                snowEnabled = state.winterSnowEnabled,
                                 reduceMotion = isSystemRestricted
                             )
                         }

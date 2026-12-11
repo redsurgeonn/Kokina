@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.5.2 — 2026-12-11
+Android sürümü (`versionCode = 16`, `versionName = "1.5.2"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Eski kar birikmesi kaldırıldı**: `KokinaMascot` tepe kar şapkası, yaprak üstü `snowDepth` birikintisi ve parçacık dökülme animasyonu tamamen silindi.
+- **Hareketli Ponponlu Mat 3D Yılbaşı Beresi**: Kış efekti açıkken gövde kavisini örten, ~12° yana eğik, `1.5.dp` koyu konturlu düz kırmızı bere, kırık beyaz pelüş şerit ve sarkan ponpon çizilir (`Path` nesneleri `remember` + `.reset()`; blur/gradient yok). Ponpon, `TYPE_ACCELEROMETER` eğimine ve sekme kaydırma hızına bağlı yay gecikmeli (`PomPomPhysics`) sallanır.
+- **Görünmez Kenardan Eriyen Mikro Kar**: Layout `52.dp` kalır; çizim `graphicsLayer { clip = false }` ile ~1.75x hayali kare alana taşar. 14 parçacıklık sabit `FloatArray` havuzu, `edgeFadeAlpha` (`smoothstep`, dış %25 şeritte `1f → 0f`) ile kenarlarda sessizce erir; sekme kaydırma/eğim/sallama kısa rüzgar savrulması üretir.
+- **Pil Koruması**: ~27 FPS sınırı; 18–20 sn hareketsizlikte kar sönüp 0 FPS uykuya geçer, hareketle anında uyanır. `ON_PAUSE`, Pil Tasarrufu ve "Animasyonları Kaldır" durumunda tamamen durur.
+- **Ayarlar**: Anahtar etiketi **"Kış Efekti (Bere & Kar)"** oldu (Aralık–Şubat varsayılan açık).
+- **Birim Testleri**: `edgeFadeAlpha` sınırları, rüzgar, uyku/uyanma ve ponpon fiziği testleri.
 ## v1.3 — 2026-12-11
 On dördüncü sürüm (`versionCode = 15`, `versionName = "1.3"`). Mevcut `v1.2` kurulumunun üzerine sıfır veri kaybıyla doğrudan kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

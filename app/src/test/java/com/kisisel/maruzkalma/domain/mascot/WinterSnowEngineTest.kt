@@ -9,56 +9,63 @@ import org.junit.Test
 class WinterSnowEngineTest {
 
     @Test
-    fun `burst fills snowDepth to 1 and settles to zero FPS idle`() {
-        val engine = WinterSnowEngine(maxParticles = 16, burstDurationSec = 5.0f, random = Random(42))
-        engine.startBurst()
-        assertEquals(SnowPhase.SNOWING, engine.phase)
-        assertTrue(engine.isAnimating)
-
-        // Advance 5.0s -> phase transitions to SETTLED, depth == 1f
-        repeat(100) {
-            engine.step(0.05f)
-        }
-        assertEquals(SnowPhase.SETTLED, engine.phase)
-        assertEquals(1f, engine.snowDepth, 0.001f)
-
-        // Advance another 1.0s so any remaining falling flakes expire
-        repeat(20) {
-            engine.step(0.05f)
-        }
-        assertEquals(0, engine.activeParticleCount)
-        assertFalse(engine.isAnimating)
+    fun `edge fade is 1 at center and 0 on all four edges`() {
+        assertEquals(1f, edgeFadeAlpha(0.5f, 0.5f), 0.0001f)
+        assertEquals(1f, edgeFadeAlpha(0.3f, 0.7f), 0.0001f)
+        assertEquals(0f, edgeFadeAlpha(0f, 0.5f), 0.0001f)
+        assertEquals(0f, edgeFadeAlpha(1f, 0.5f), 0.0001f)
+        assertEquals(0f, edgeFadeAlpha(0.5f, 0f), 0.0001f)
+        assertEquals(0f, edgeFadeAlpha(0.5f, 1f), 0.0001f)
     }
 
     @Test
-    fun `shedding reduces snowDepth spawns 12 to 16 particles and settles within 700ms`() {
-        val engine = WinterSnowEngine(maxParticles = 16, burstDurationSec = 4.0f, random = Random(7))
-        engine.startBurst()
-        repeat(80) { engine.step(0.05f) }
-        assertEquals(1f, engine.snowDepth, 0.001f)
-
-        engine.triggerShed(intensity = 1.0f)
-        assertTrue(engine.snowDepth < 1f)
-        assertTrue(engine.activeParticleCount in 12..16)
-        assertTrue(engine.isAnimating)
-
-        // Step 720ms (15 * 0.048s) -> all shed particles expire and frame loop stops
-        repeat(15) { engine.step(0.048f) }
-        assertEquals(0, engine.activeParticleCount)
-        assertFalse(engine.isAnimating)
+    fun `edge fade is smooth and monotonic inside outer 25 percent strip`() {
+        val a = edgeFadeAlpha(0.05f, 0.5f)
+        val b = edgeFadeAlpha(0.125f, 0.5f)
+        val c = edgeFadeAlpha(0.20f, 0.5f)
+        assertTrue(a > 0f && a < b && b < c && c < 1f)
     }
 
     @Test
-    fun `repeated shedding clears snow and marks resnow flag`() {
-        val engine = WinterSnowEngine(maxParticles = 16, burstDurationSec = 4.0f, random = Random(99))
-        engine.startBurst()
-        repeat(80) { engine.step(0.05f) }
+    fun `wind pushes flakes in wind direction and decays to zero`() {
+        val engine = WinterSnowEngine(random = Random(5))
+        engine.wake()
+        engine.step(0.03f)
+        val before = engine.u[0]
+        engine.applyWind(0.9f)
+        assertTrue(engine.windVx > 0.8f)
+        engine.step(0.03f)
+        assertTrue(engine.u[0] > before)
+        repeat(60) { engine.step(0.05f) }
+        assertEquals(0f, engine.windVx, 0.0001f)
+    }
 
-        engine.triggerShed(intensity = 1.2f)
-        engine.triggerShed(intensity = 1.2f)
+    @Test
+    fun `engine fades out and sleeps after idle then wakes instantly`() {
+        val engine = WinterSnowEngine(random = Random(3))
+        engine.wake()
+        assertTrue(engine.isAnimating)
+        repeat(100) { engine.step(0.05f) }
+        assertTrue(engine.globalAlpha > 0.99f)
+        repeat(300) { engine.step(0.05f) }
+        assertEquals(0f, engine.globalAlpha, 0.0001f)
+        assertFalse(engine.isAnimating)
+        engine.wake()
+        assertTrue(engine.isAnimating)
+    }
 
-        assertEquals(0f, engine.snowDepth, 0.001f)
-        assertEquals(SnowPhase.IDLE, engine.phase)
-        assertTrue(engine.needsResnowAfterDelay)
+    @Test
+    fun `pompom follows tilt with spring lag and swipe impulse swings then settles`() {
+        val p = PomPomPhysics()
+        p.step(0.016f, gravityTargetDeg = 20f)
+        assertTrue(p.angleDeg > 0f && p.angleDeg < 13f)
+        repeat(300) { p.step(0.016f, gravityTargetDeg = 20f) }
+        assertEquals(13f, p.angleDeg, 0.3f)
+
+        p.reset()
+        p.step(0.016f, 0f, swipeImpulseDegPerSec = 120f)
+        assertTrue(p.angleDeg > 0f)
+        repeat(400) { p.step(0.016f, 0f) }
+        assertTrue(p.isSettled(0f))
     }
 }

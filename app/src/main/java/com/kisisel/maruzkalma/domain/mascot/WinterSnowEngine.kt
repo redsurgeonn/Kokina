@@ -1,170 +1,151 @@
 package com.kisisel.maruzkalma.domain.mascot
 
+import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.random.Random
 
-enum class SnowPhase {
-    IDLE,
-    SNOWING,
-    SETTLED
+private fun smoothstep01(t: Float): Float {
+    val c = t.coerceIn(0f, 1f)
+    return c * c * (3f - 2f * c)
 }
 
 /**
- * Burst-and-settle winter snow state machine with a pre-allocated FloatArray particle pool
- * (zero per-frame heap allocations).
+ * Hayali kare alanında (u, v in [0, 1]) dört kenara olan uzaklığa göre opaklık:
+ * merkezde 1f, kenarlarda 0f, dış [margin] şeridinde smoothstep eğrisiyle sönümlenir.
+ */
+fun edgeFadeAlpha(u: Float, v: Float, margin: Float = 0.25f): Float {
+    val dx = minOf(u, 1f - u)
+    val dy = minOf(v, 1f - v)
+    if (dx <= 0f || dy <= 0f) return 0f
+    return smoothstep01(dx / margin) * smoothstep01(dy / margin)
+}
+
+/**
+ * Sakin akışlı mikro kar motoru: sabit FloatArray havuzu (kare başına 0 GC), rüzgar tepkisi ve
+ * hareketsizlikte yumuşakça sönüp 0 FPS uykuya geçen yaşam döngüsü.
  */
 class WinterSnowEngine(
-    val maxParticles: Int = 16,
-    private val burstDurationSec: Float = 5.0f,
+    val maxParticles: Int = 14,
+    private val idleSleepSec: Float = 19.5f,
+    private val idleFadeDurationSec: Float = 2.0f,
     private val random: Random = Random.Default
 ) {
-    val px = FloatArray(maxParticles)
-    val py = FloatArray(maxParticles)
-    val vx = FloatArray(maxParticles)
-    val vy = FloatArray(maxParticles)
-    val radius = FloatArray(maxParticles)
-    val life = FloatArray(maxParticles)
-    val maxLife = FloatArray(maxParticles)
+    val u = FloatArray(maxParticles)
+    val v = FloatArray(maxParticles)
+    val radiusDp = FloatArray(maxParticles)
+    private val fallSpeed = FloatArray(maxParticles)
+    private val swayPhase = FloatArray(maxParticles)
+    private val swayFreq = FloatArray(maxParticles)
+    private val swayAmp = FloatArray(maxParticles)
 
-    var phase: SnowPhase = SnowPhase.IDLE
+    var windVx: Float = 0f
+        private set
+    var globalAlpha: Float = 0f
+        private set
+    var isSleeping: Boolean = true
         private set
 
-    var snowDepth: Float = 0f
-        private set
-
-    var activeParticleCount: Int = 0
-        private set
-
-    var needsResnowAfterDelay: Boolean = false
-        private set
-
-    private var burstElapsed = 0f
-    private var spawnAccumulator = 0f
+    private var elapsedSec = 0f
+    private var inactivitySec = 0f
 
     val isAnimating: Boolean
-        get() = phase == SnowPhase.SNOWING || activeParticleCount > 0
+        get() = !isSleeping
+
+    init {
+        initParticles()
+    }
+
+    private fun initParticles() {
+        for (i in 0 until maxParticles) {
+            u[i] = 0.06f + random.nextFloat() * 0.88f
+            v[i] = random.nextFloat()
+            fallSpeed[i] = 0.10f + random.nextFloat() * 0.08f
+            radiusDp[i] = 1.2f + random.nextFloat() * 1.0f
+            swayPhase[i] = random.nextFloat() * 6.2831855f
+            swayFreq[i] = 1.2f + random.nextFloat() * 1.0f
+            swayAmp[i] = 0.025f + random.nextFloat() * 0.03f
+        }
+    }
+
+    fun wake() {
+        inactivitySec = 0f
+        isSleeping = false
+    }
+
+    fun applyWind(impulse: Float) {
+        windVx = (windVx + impulse).coerceIn(-1.25f, 1.25f)
+        wake()
+    }
 
     fun reset() {
-        life.fill(0f)
-        maxLife.fill(0f)
-        activeParticleCount = 0
-        snowDepth = 0f
-        phase = SnowPhase.IDLE
-        needsResnowAfterDelay = false
-        burstElapsed = 0f
-        spawnAccumulator = 0f
+        inactivitySec = 0f
+        isSleeping = true
+        globalAlpha = 0f
+        windVx = 0f
+        elapsedSec = 0f
+        initParticles()
     }
 
-    fun startBurst() {
-        phase = SnowPhase.SNOWING
-        burstElapsed = 0f
-        spawnAccumulator = 0f
-        needsResnowAfterDelay = false
-    }
+    fun step(dtSec: Float, tiltDeg: Float = 0f) {
+        if (isSleeping) return
+        val dt = dtSec.coerceIn(0.001f, 0.08f)
+        elapsedSec += dt
+        inactivitySec += dt
 
-    fun triggerShed(intensity: Float = 1f) {
-        if (snowDepth <= 0.02f) return
-
-        val clampedIntensity = intensity.coerceIn(0f, 1.5f)
-        snowDepth = (snowDepth - (0.38f + 0.22f * clampedIntensity)).coerceAtLeast(0f)
-        if (snowDepth <= 0.02f) {
-            snowDepth = 0f
-            phase = SnowPhase.IDLE
-            needsResnowAfterDelay = true
+        if (inactivitySec >= idleSleepSec) {
+            isSleeping = true
+            globalAlpha = 0f
+            return
         }
 
-        val count = (12 + (clampedIntensity * 4f).toInt()).coerceIn(12, maxParticles)
-        var spawned = 0
-        for (i in 0 until maxParticles) {
-            if (spawned >= count) break
-            if (life[i] <= 0f) {
-                spawnShedParticle(i)
-                spawned++
-            }
-        }
-        // If pool had fewer free slots than desired, overwrite oldest/shortest-lived slots
-        var slot = 0
-        while (spawned < count && slot < maxParticles) {
-            spawnShedParticle(slot)
-            spawned++
-            slot++
-        }
-        recountActive()
-    }
-
-    fun step(dtSec: Float) {
-        val dt = dtSec.coerceIn(0.001f, 0.05f)
-
-        if (phase == SnowPhase.SNOWING) {
-            burstElapsed += dt
-            snowDepth = (snowDepth + dt / burstDurationSec).coerceAtMost(1f)
-            spawnAccumulator += dt
-            while (spawnAccumulator >= 0.22f && burstElapsed < burstDurationSec - 0.6f) {
-                spawnAccumulator -= 0.22f
-                spawnFallingFlake()
-            }
-            if (burstElapsed >= burstDurationSec) {
-                snowDepth = 1f
-                phase = SnowPhase.SETTLED
-            }
-        }
-
-        var active = 0
-        for (i in 0 until maxParticles) {
-            val remaining = life[i]
-            if (remaining > 0f) {
-                val nextLife = remaining - dt
-                if (nextLife <= 0f) {
-                    life[i] = 0f
-                } else {
-                    life[i] = nextLife
-                    vy[i] += 95f * dt
-                    px[i] += vx[i] * dt
-                    py[i] += vy[i] * dt
-                    active++
-                }
-            }
-        }
-        activeParticleCount = active
-    }
-
-    private fun spawnShedParticle(index: Int) {
-        val fromBerry = random.nextBoolean()
-        if (fromBerry) {
-            px[index] = 22f + random.nextFloat() * 56f
-            py[index] = 9f + random.nextFloat() * 9f
+        val fadeStart = idleSleepSec - idleFadeDurationSec
+        globalAlpha = if (inactivitySec >= fadeStart) {
+            1f - smoothstep01((inactivitySec - fadeStart) / idleFadeDurationSec)
         } else {
-            px[index] = 18f + random.nextFloat() * 64f
-            py[index] = 76f + random.nextFloat() * 8f
+            (globalAlpha + dt * 2.5f).coerceAtMost(1f)
         }
-        vx[index] = -28f + random.nextFloat() * 56f
-        vy[index] = -14f + random.nextFloat() * 24f
-        radius[index] = 1.6f + random.nextFloat() * 1.2f
-        val ttl = 0.55f + random.nextFloat() * 0.15f
-        life[index] = ttl
-        maxLife[index] = ttl
-    }
 
-    private fun spawnFallingFlake() {
+        windVx *= (1f - (3.2f * dt).coerceAtMost(1f))
+        if (abs(windVx) < 0.005f) windVx = 0f
+        val tiltWind = (tiltDeg / 28f) * 0.14f
+
         for (i in 0 until maxParticles) {
-            if (life[i] <= 0f) {
-                px[i] = 15f + random.nextFloat() * 70f
-                py[i] = random.nextFloat() * 8f
-                vx[i] = -8f + random.nextFloat() * 16f
-                vy[i] = 28f + random.nextFloat() * 17f
-                radius[i] = 1.4f + random.nextFloat() * 1.0f
-                val ttl = 0.55f + random.nextFloat() * 0.20f
-                life[i] = ttl
-                maxLife[i] = ttl
-                break
+            v[i] += fallSpeed[i] * dt
+            if (v[i] > 1f) {
+                v[i] -= 1f
+                u[i] = 0.06f + random.nextFloat() * 0.88f
             }
+            u[i] += (sin(elapsedSec * swayFreq[i] + swayPhase[i]) * swayAmp[i] + windVx + tiltWind) * dt
+            if (u[i] < 0f) u[i] += 1f else if (u[i] > 1f) u[i] -= 1f
         }
     }
+}
 
-    private fun recountActive() {
-        var active = 0
-        for (i in 0 until maxParticles) {
-            if (life[i] > 0f) active++
-        }
-        activeParticleCount = active
+/**
+ * Ponpon yay sarkacı: telefon eğimi hedefini yaylı gecikmeyle izler, sekme kaydırma darbesiyle salınır.
+ */
+class PomPomPhysics {
+    var angleDeg: Float = 0f
+        private set
+    var velocityDegPerSec: Float = 0f
+        private set
+
+    fun reset() {
+        angleDeg = 0f
+        velocityDegPerSec = 0f
+    }
+
+    fun step(dtSec: Float, gravityTargetDeg: Float, swipeImpulseDegPerSec: Float = 0f) {
+        val dt = dtSec.coerceIn(0.004f, 0.05f)
+        val target = (gravityTargetDeg * 0.65f).coerceIn(-20f, 20f)
+        velocityDegPerSec = (velocityDegPerSec + swipeImpulseDegPerSec).coerceIn(-220f, 220f)
+        val accel = 95f * (target - angleDeg) - 9.5f * velocityDegPerSec
+        velocityDegPerSec += accel * dt
+        angleDeg = (angleDeg + velocityDegPerSec * dt).coerceIn(-28f, 28f)
+    }
+
+    fun isSettled(gravityTargetDeg: Float): Boolean {
+        val target = (gravityTargetDeg * 0.65f).coerceIn(-20f, 20f)
+        return abs(target - angleDeg) < 0.1f && abs(velocityDegPerSec) < 0.5f
     }
 }

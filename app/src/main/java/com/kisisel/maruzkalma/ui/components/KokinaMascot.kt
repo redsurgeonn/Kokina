@@ -1,4 +1,4 @@
-package com.kisisel.maruzkalma.ui.components
+﻿package com.kisisel.maruzkalma.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -23,18 +23,21 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.kisisel.maruzkalma.domain.mascot.SnowPhase
+import com.kisisel.maruzkalma.domain.mascot.PomPomPhysics
+import com.kisisel.maruzkalma.domain.mascot.edgeFadeAlpha
 import com.kisisel.maruzkalma.domain.mascot.WinterSnowEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -86,8 +89,8 @@ fun KokinaMascot(
     }
 
     var isForeground by remember { mutableStateOf(true) }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { isForeground = true }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { isForeground = false }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { isForeground = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { isForeground = false }
 
     val bodyTiltState = remember { mutableFloatStateOf(0f) }
     val leafSwingState = remember { mutableFloatStateOf(0f) }
@@ -96,9 +99,11 @@ fun KokinaMascot(
     val blinkAnim = remember { Animatable(0f) }
 
     val snowEngine = remember { WinterSnowEngine() }
-    val snowDepthState = remember { mutableFloatStateOf(0f) }
     val snowFrameTick = remember { mutableLongStateOf(0L) }
-    val swipeShedSignal = remember { mutableIntStateOf(0) }
+    val snowActivitySignal = remember { mutableIntStateOf(0) }
+    val pomPomPhysics = remember { PomPomPhysics() }
+    val pomPomAngleState = remember { mutableFloatStateOf(0f) }
+    val pomPomImpulse = remember { FloatArray(1) }
 
     // LTPO & LITTLE çekirdek dostu yay fiziği:
     // Yalnızca pagerState.isScrollInProgress == true iken uyanır, bırakılınca yay sönümlenene kadar
@@ -116,7 +121,6 @@ fun KokinaMascot(
 
             var prevPos = pagePositionProvider()
             var lastFrameNanos = 0L
-            var lastSwipeShedMs = 0L
             var leafAngle = leafSwingState.floatValue
             var leafVel = 0f
             var bodyAngle = bodyTiltState.floatValue
@@ -140,12 +144,10 @@ fun KokinaMascot(
                     val delta = pos - prevPos
                     prevPos = pos
 
-                    if (snowEnabled && !reduceMotion && abs(delta / dt) > 1.8f) {
-                        val nowMs = frameNanos / 1_000_000L
-                        if (nowMs - lastSwipeShedMs >= 250L) {
-                            lastSwipeShedMs = nowMs
-                            swipeShedSignal.intValue += 1
-                        }
+                    if (snowEnabled && !reduceMotion && abs(delta / dt) > 0.4f) {
+                        snowEngine.applyWind((-delta / dt).coerceIn(-3f, 3f) * 0.28f)
+                        pomPomImpulse[0] += (-delta * 260f).coerceIn(-140f, 140f)
+                        snowActivitySignal.intValue += 1
                     }
 
                     val leafTarget: Float
@@ -231,18 +233,21 @@ fun KokinaMascot(
         }
     }
 
-    // "Yağ–Birik–Dur" kış karı efekt döngüsü (LTPO uyumlu: yalnızca aktifken kare çizer).
+    // Ponpon yay sarkacı (LTPO uyumlu: hedefe oturunca tamamen uyur).
     LaunchedEffect(isForeground, snowEnabled, reduceMotion) {
-        if (!isForeground || !snowEnabled || reduceMotion) {
-            snowEngine.reset()
-            snowDepthState.floatValue = 0f
-            snowFrameTick.longValue += 1L
-            return@LaunchedEffect
-        }
+        pomPomPhysics.reset()
+        pomPomAngleState.floatValue = 0f
+        if (!isForeground || !snowEnabled || reduceMotion) return@LaunchedEffect
 
-        suspend fun runSnowFramesUntilIdle() {
+        var lastSig = snowActivitySignal.intValue
+        while (isActive) {
+            snapshotFlow { snowActivitySignal.intValue to gravityTargetDegProvider() }
+                .first { (sig, g) -> sig != lastSig || !pomPomPhysics.isSettled(g) }
+            lastSig = snowActivitySignal.intValue
+
             var lastFrameNanos = 0L
-            while (isActive && snowEngine.isAnimating) {
+            var settled = false
+            while (isActive && !settled) {
                 withFrameNanos { frameNanos ->
                     val dt = if (lastFrameNanos == 0L) {
                         0.016f
@@ -250,46 +255,68 @@ fun KokinaMascot(
                         ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
                     }
                     lastFrameNanos = frameNanos
-                    snowEngine.step(dt)
-                    snowDepthState.floatValue = snowEngine.snowDepth
-                    snowFrameTick.longValue = frameNanos
+                    val impulse = pomPomImpulse[0]
+                    pomPomImpulse[0] = 0f
+                    val g = gravityTargetDegProvider()
+                    pomPomPhysics.step(dt, g, impulse)
+                    pomPomAngleState.floatValue = pomPomPhysics.angleDeg
+                    settled = pomPomPhysics.isSettled(g)
                 }
-            }
-        }
-
-        var lastShake = shakeSignalProvider()
-        var lastSwipe = swipeShedSignal.intValue
-
-        snowEngine.startBurst()
-        runSnowFramesUntilIdle()
-
-        while (isActive) {
-            val trigger: Pair<Int, Int>? = if (snowEngine.needsResnowAfterDelay) {
-                withTimeoutOrNull(3_500L) {
-                    snapshotFlow { shakeSignalProvider() to swipeShedSignal.intValue }
-                        .first { (s, w) -> s != lastShake || w != lastSwipe }
-                }
-            } else {
-                snapshotFlow { shakeSignalProvider() to swipeShedSignal.intValue }
-                    .first { (s, w) -> s != lastShake || w != lastSwipe }
-            }
-
-            if (trigger == null) {
-                snowEngine.startBurst()
-                runSnowFramesUntilIdle()
-            } else {
-                val (newShake, newSwipe) = trigger
-                val intensity = if (newShake != lastShake) 1.25f else 0.9f
-                lastShake = newShake
-                lastSwipe = newSwipe
-                snowEngine.triggerShed(intensity)
-                snowDepthState.floatValue = snowEngine.snowDepth
-                snowFrameTick.longValue += 1L
-                runSnowFramesUntilIdle()
             }
         }
     }
 
+    // Mikro kar döngüsü: ~27 FPS, hareketsizlikte sönüp 0 FPS uyku, hareketle anında uyanır.
+    LaunchedEffect(isForeground, snowEnabled, reduceMotion) {
+        if (!isForeground || !snowEnabled || reduceMotion) {
+            snowEngine.reset()
+            snowFrameTick.longValue += 1L
+            return@LaunchedEffect
+        }
+
+        var lastTilt = gravityTargetDegProvider()
+        var lastSig = shakeSignalProvider() + snowActivitySignal.intValue
+        snowEngine.wake()
+
+        while (isActive) {
+            var lastFrameNanos = 0L
+            while (isActive && snowEngine.isAnimating) {
+                delay(36L)
+                withFrameNanos { frameNanos ->
+                    val dt = if (lastFrameNanos == 0L) {
+                        0.036f
+                    } else {
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                    }
+                    lastFrameNanos = frameNanos
+                    val tilt = gravityTargetDegProvider()
+                    if (abs(tilt - lastTilt) >= 0.8f) {
+                        snowEngine.applyWind((tilt - lastTilt) * 0.04f)
+                        lastTilt = tilt
+                    }
+                    val shake = shakeSignalProvider()
+                    val sig = shake + snowActivitySignal.intValue
+                    if (sig != lastSig) {
+                        lastSig = sig
+                        snowEngine.wake()
+                        if (shake > 0) snowEngine.applyWind(if (tilt >= 0f) 0.75f else -0.75f)
+                    }
+                    snowEngine.step(dt, tilt)
+                    snowFrameTick.longValue = frameNanos
+                }
+            }
+            snowFrameTick.longValue += 1L
+
+            snapshotFlow {
+                Triple(isScrollingProvider(), gravityTargetDegProvider(), shakeSignalProvider() + snowActivitySignal.intValue)
+            }.first { (scrolling, tilt, sig) ->
+                scrolling || abs(tilt - lastTilt) >= 0.8f || sig != lastSig
+            }
+            lastTilt = gravityTargetDegProvider()
+            lastSig = shakeSignalProvider() + snowActivitySignal.intValue
+            snowEngine.wake()
+        }
+    }
     val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
 
     // LTPO uyumlu göz kırpma: 3–5 sn rastgele aralıklarla bir kez kırpar, sonra tamamen uyur.
@@ -311,9 +338,9 @@ fun KokinaMascot(
     val eyeArcPath = remember { Path() }
     val eyeClipPath = remember { Path() }
     val mouthPath = remember { Path() }
-    val topSnowCapPath = remember { Path() }
-    val leftLeafSnowPath = remember { Path() }
-    val rightLeafSnowPath = remember { Path() }
+    val beanieCrownPath = remember { Path() }
+    val beanieFoldPath = remember { Path() }
+    val beanieCuffPath = remember { Path() }
 
     val isRotten = effectiveMood == KokinaMood.ROTTEN
     val berryColor = if (isRotten) Color(0xFF7A3535) else Color(0xFFDC2626)
@@ -321,9 +348,12 @@ fun KokinaMascot(
     val inkBlack = Color(0xFF14181C)
     val eyeWhite = Color(0xFFFFFFFF)
     val snowWhite = Color(0xFFF8FAFC)
+    val beanieRed = Color(0xFFE11D2E)
+    val beanieShadowRed = Color(0xFFB91C1C)
+    val plushOffWhite = Color(0xFFF6F4EF)
     val leafColor = if (isRotten) Color(0xFF6E683B) else Color(0xFF2EB872)
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.graphicsLayer { clip = false }) {
         val w = size.width
         val h = size.height
         val s = minOf(w, h) / 100f
@@ -333,7 +363,6 @@ fun KokinaMascot(
         val bodyTiltDeg = bodyTiltState.floatValue
         val leafSwingDeg = (leafSwingState.floatValue + gravityLeafState.floatValue).coerceIn(-38f, 38f)
         val eyeSwipeUnits = eyeSwipeState.floatValue
-        val snowDepth = if (snowEnabled && !reduceMotion) snowDepthState.floatValue else 0f
         @Suppress("UNUSED_VARIABLE")
         val frameTick = snowFrameTick.longValue
         val blink = if (canBlink) blinkAnim.value else 0f
@@ -391,37 +420,6 @@ fun KokinaMascot(
             } else {
                 drawPath(path = leftLeafPath, color = leafColor)
                 drawPath(path = rightLeafPath, color = leafColor)
-
-                if (snowDepth > 0.02f) {
-                    val capThickness = 1.1f + 1.6f * snowDepth
-                    leftLeafSnowPath.reset()
-                    leftLeafSnowPath.moveTo(px(47f), px(81.5f))
-                    leftLeafSnowPath.lineTo(px(40f), px(75.5f))
-                    leftLeafSnowPath.lineTo(px(36f), px(79.5f))
-                    leftLeafSnowPath.lineTo(px(27f), px(76.5f))
-                    leftLeafSnowPath.lineTo(px(25f), px(81.0f))
-                    leftLeafSnowPath.lineTo(px(17f), px(83.6f))
-                    leftLeafSnowPath.lineTo(px(25f), px(81.0f + capThickness))
-                    leftLeafSnowPath.lineTo(px(27f), px(76.5f + capThickness))
-                    leftLeafSnowPath.lineTo(px(36f), px(79.5f + capThickness))
-                    leftLeafSnowPath.lineTo(px(40f), px(75.5f + capThickness))
-                    leftLeafSnowPath.close()
-                    drawPath(path = leftLeafSnowPath, color = snowWhite)
-
-                    rightLeafSnowPath.reset()
-                    rightLeafSnowPath.moveTo(px(53f), px(81.5f))
-                    rightLeafSnowPath.lineTo(px(60f), px(75.5f))
-                    rightLeafSnowPath.lineTo(px(64f), px(79.5f))
-                    rightLeafSnowPath.lineTo(px(73f), px(76.5f))
-                    rightLeafSnowPath.lineTo(px(75f), px(81.0f))
-                    rightLeafSnowPath.lineTo(px(83f), px(83.6f))
-                    rightLeafSnowPath.lineTo(px(75f), px(81.0f + capThickness))
-                    rightLeafSnowPath.lineTo(px(73f), px(76.5f + capThickness))
-                    rightLeafSnowPath.lineTo(px(64f), px(79.5f + capThickness))
-                    rightLeafSnowPath.lineTo(px(60f), px(75.5f + capThickness))
-                    rightLeafSnowPath.close()
-                    drawPath(path = rightLeafSnowPath, color = snowWhite)
-                }
             }
         }
 
@@ -434,29 +432,6 @@ fun KokinaMascot(
             scale(scaleX = sx, scaleY = sy, pivot = berryCenter) {
                 val berryRadius = px(34f)
                 drawCircle(color = berryColor, radius = berryRadius, center = berryCenter)
-
-                if (snowDepth > 0.02f) {
-                    val capDrop = px(3.0f + 5.0f * snowDepth)
-                    topSnowCapPath.reset()
-                    topSnowCapPath.moveTo(px(23f), px(21.5f))
-                    topSnowCapPath.cubicTo(
-                        px(32f), px(6.5f),
-                        px(68f), px(6.5f),
-                        px(77f), px(21.5f)
-                    )
-                    topSnowCapPath.cubicTo(
-                        px(67f), px(15.5f) + capDrop,
-                        px(59f), px(12.5f) + capDrop * 0.7f,
-                        px(50f), px(14.5f) + capDrop
-                    )
-                    topSnowCapPath.cubicTo(
-                        px(41f), px(12.5f) + capDrop * 0.7f,
-                        px(33f), px(15.5f) + capDrop,
-                        px(23f), px(21.5f)
-                    )
-                    topSnowCapPath.close()
-                    drawPath(path = topSnowCapPath, color = snowWhite)
-                }
 
                 if (isRotten) {
                     drawCircle(
@@ -652,19 +627,58 @@ fun KokinaMascot(
                     color = inkBlack,
                     style = Stroke(width = px(2.8f), cap = StrokeCap.Round)
                 )
+
+                if (snowEnabled && !isRotten) {
+                    val beanieStroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    rotate(degrees = 12f, pivot = berryCenter) {
+                        beanieCrownPath.reset()
+                        beanieCrownPath.moveTo(px(17.8f), px(21.9f))
+                        beanieCrownPath.cubicTo(px(15f), px(0f), px(50f), px(-14f), px(76f), px(-1f))
+                        beanieCrownPath.quadraticTo(px(90f), px(5f), px(90f), px(14f))
+                        beanieCrownPath.cubicTo(px(88f), px(18f), px(84f), px(20f), px(82.2f), px(21.9f))
+                        beanieCrownPath.close()
+                        drawPath(path = beanieCrownPath, color = beanieRed)
+
+                        beanieFoldPath.reset()
+                        beanieFoldPath.moveTo(px(70f), px(-2f))
+                        beanieFoldPath.quadraticTo(px(88f), px(4f), px(89.5f), px(14f))
+                        beanieFoldPath.cubicTo(px(88f), px(18f), px(84f), px(20f), px(82.2f), px(21.9f))
+                        beanieFoldPath.quadraticTo(px(84f), px(8f), px(70f), px(-2f))
+                        beanieFoldPath.close()
+                        drawPath(path = beanieFoldPath, color = beanieShadowRed)
+                        drawPath(path = beanieCrownPath, color = inkBlack, style = beanieStroke)
+
+                        beanieCuffPath.reset()
+                        beanieCuffPath.arcTo(Rect(center = berryCenter, radius = px(38f)), -148f, 116f, true)
+                        beanieCuffPath.arcTo(Rect(center = berryCenter, radius = px(27f)), -32f, -116f, false)
+                        beanieCuffPath.close()
+                        drawPath(path = beanieCuffPath, color = plushOffWhite)
+                        drawPath(path = beanieCuffPath, color = inkBlack, style = beanieStroke)
+
+                        val pomPivot = Offset(px(88f), px(11f))
+                        rotate(degrees = pomPomAngleState.floatValue, pivot = pomPivot) {
+                            val pomCenter = Offset(px(88f), px(16.5f))
+                            drawCircle(color = plushOffWhite, radius = px(6.5f), center = pomCenter)
+                            drawCircle(color = inkBlack, radius = px(6.5f), center = pomCenter, style = beanieStroke)
+                        }
+                    }
+                }
             }
         }
 
-        if (snowEnabled && !reduceMotion && snowEngine.activeParticleCount > 0) {
+        if (snowEnabled && !reduceMotion && snowEngine.globalAlpha > 0.005f) {
+            val fieldSize = minOf(w, h) * 1.75f
+            val fieldLeft = (w - fieldSize) * 0.5f
+            val fieldTop = (h - fieldSize) * 0.5f
             for (i in 0 until snowEngine.maxParticles) {
-                val life = snowEngine.life[i]
-                if (life > 0f) {
-                    val maxL = snowEngine.maxLife[i].coerceAtLeast(0.01f)
-                    val scaleRatio = (life / maxL).coerceIn(0f, 1f)
+                val fu = snowEngine.u[i]
+                val fv = snowEngine.v[i]
+                val alpha = edgeFadeAlpha(fu, fv) * snowEngine.globalAlpha
+                if (alpha > 0.005f) {
                     drawCircle(
-                        color = snowWhite,
-                        radius = px(snowEngine.radius[i] * scaleRatio),
-                        center = Offset(px(snowEngine.px[i]), px(snowEngine.py[i]))
+                        color = snowWhite.copy(alpha = alpha),
+                        radius = snowEngine.radiusDp[i].dp.toPx(),
+                        center = Offset(fieldLeft + fu * fieldSize, fieldTop + fv * fieldSize)
                     )
                 }
             }

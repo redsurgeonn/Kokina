@@ -1,4 +1,4 @@
-package com.kisisel.maruzkalma.ui.settings
+﻿package com.kisisel.maruzkalma.ui.settings
 
 import android.Manifest
 import android.content.ClipData
@@ -257,8 +257,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = tactile.cardBorder)
                     MascotSwitchRow(
-                        title = "Kış Karı Efekti",
-                        subtitle = "Aralık–Şubat arası varsayılan açık; sallayarak silkelenebilir",
+                        title = "Kış Efekti (Bere & Kar)",
+                        subtitle = "Aralık–Şubat arası varsayılan açık; hareketli bere ve yumuşak kar",
                         checked = state.winterSnowEnabled,
                         onCheckedChange = viewModel::setWinterSnowEnabled
                     )

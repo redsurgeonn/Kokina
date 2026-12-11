@@ -1,28 +1,32 @@
 package com.kisisel.maruzkalma.ui.components
 
 import android.content.Context
-import android.os.PowerManager
 import android.provider.Settings
+import com.kisisel.maruzkalma.domain.mascot.WinterSnowPolicy
 
 /**
- * Returns true when Android Battery Saver is active or system "Remove animations"
- * (ANIMATOR_DURATION_SCALE == 0f) is enabled.
+ * Yalnızca Android erişilebilirlik "Animasyonları Kaldır" açıkken (üç sistem ölçeğinin
+ * tamamı 0f olduğunda) true döner. Pil Tasarrufu (isPowerSaveMode) veya tekil geliştirici
+ * ölçeği yanlış pozitif üretip kış karı/yerçekimi efektini kapatmaz.
  */
 fun isSystemMotionRestricted(context: Context): Boolean {
-    val powerSave = runCatching {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        pm?.isPowerSaveMode == true
-    }.getOrDefault(false)
-
-    if (powerSave) return true
-
-    val animationsRemoved = runCatching {
-        Settings.Global.getFloat(
-            context.contentResolver,
+    return runCatching {
+        val resolver = context.contentResolver
+        val animator = Settings.Global.getFloat(
+            resolver,
             Settings.Global.ANIMATOR_DURATION_SCALE,
             1f
-        ) == 0f
+        )
+        val transition = Settings.Global.getFloat(
+            resolver,
+            Settings.Global.TRANSITION_ANIMATION_SCALE,
+            1f
+        )
+        val window = Settings.Global.getFloat(
+            resolver,
+            Settings.Global.WINDOW_ANIMATION_SCALE,
+            1f
+        )
+        WinterSnowPolicy.isAnimationsRemoved(animator, transition, window)
     }.getOrDefault(false)
-
-    return animationsRemoved
 }

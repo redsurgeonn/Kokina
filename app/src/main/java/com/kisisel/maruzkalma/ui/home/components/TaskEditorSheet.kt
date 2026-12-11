@@ -9,6 +9,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +61,7 @@ import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
+import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
@@ -80,6 +82,8 @@ fun TaskEditorSheet(
     graduationStatus: HabitGraduationStatus? = null,
     initialTrackingMode: HabitTrackingMode = HabitTrackingMode.AUTO,
     initialReminderConfig: RoutineReminderConfig = RoutineReminderConfig(),
+    isSignedIn: Boolean = false,
+    acceptedFriends: List<ResolvedFriend> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         editingTaskId: Long?,
@@ -92,6 +96,12 @@ fun TaskEditorSheet(
         trackingMode: HabitTrackingMode,
         reminderConfig: RoutineReminderConfig
     ) -> Unit,
+    onSaveShared: (
+        title: String,
+        type: TaskType,
+        partnerId: String,
+        friendshipId: String
+    ) -> Unit = { _, _, _, _ -> },
     onArchive: (Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -128,6 +138,9 @@ fun TaskEditorSheet(
     }
     var followUpOffsetHours by remember(editingTask, initialReminderConfig) {
         mutableIntStateOf(initialReminderConfig.followUpOffsetHours.coerceIn(0, 4))
+    }
+    var selectedFriend by remember(editingTask) {
+        mutableStateOf<ResolvedFriend?>(null)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -188,6 +201,34 @@ fun TaskEditorSheet(
                             onClick = { type = taskType },
                             label = { Text(taskType.labelTr) }
                         )
+                    }
+                }
+            }
+
+            if (editingTask == null && isSignedIn) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Paylaşım",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedFriend == null,
+                            onClick = { selectedFriend = null },
+                            label = { Text("Sadece Ben") }
+                        )
+                        acceptedFriends.forEach { friend ->
+                            FilterChip(
+                                selected = selectedFriend?.partnerId == friend.partnerId,
+                                onClick = { selectedFriend = friend },
+                                label = { Text(friend.displayName) }
+                            )
+                        }
                     }
                 }
             }
@@ -396,22 +437,32 @@ fun TaskEditorSheet(
 
                 Button(
                     onClick = {
-                        onSave(
-                            editingTask?.id,
-                            title,
-                            type,
-                            resistanceScore,
-                            smallestStep,
-                            isOffDayTask,
-                            isWeeklyFocus,
-                            trackingMode,
-                            RoutineReminderConfig(
-                                enabled = reminderEnabled,
-                                hour = reminderHour,
-                                minute = reminderMinute,
-                                followUpOffsetHours = followUpOffsetHours
+                        val partner = selectedFriend
+                        if (editingTask == null && partner != null) {
+                            onSaveShared(
+                                title,
+                                type,
+                                partner.partnerId,
+                                partner.friendshipId
                             )
-                        )
+                        } else {
+                            onSave(
+                                editingTask?.id,
+                                title,
+                                type,
+                                resistanceScore,
+                                smallestStep,
+                                isOffDayTask,
+                                isWeeklyFocus,
+                                trackingMode,
+                                RoutineReminderConfig(
+                                    enabled = reminderEnabled,
+                                    hour = reminderHour,
+                                    minute = reminderMinute,
+                                    followUpOffsetHours = followUpOffsetHours
+                                )
+                            )
+                        }
                     },
                     enabled = title.trim().isNotEmpty(),
                     modifier = Modifier.weight(1f)

@@ -7,6 +7,7 @@ import com.kisisel.maruzkalma.data.backup.toBackupDto
 import com.kisisel.maruzkalma.data.backup.toEntity
 import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
+import com.kisisel.maruzkalma.domain.sync.AuthSignUpResult
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncMerger
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPayload
 import com.kisisel.maruzkalma.domain.sync.KokinaSyncPreferencesDto
@@ -47,6 +48,13 @@ class KokinaSyncManager(
     @Volatile
     private var lastForegroundSyncMs: Long = 0L
 
+    @Volatile
+    private var onSocialTableChangedListener: ((String) -> Unit)? = null
+
+    fun setSocialTableChangedListener(listener: (String) -> Unit) {
+        onSocialTableChangedListener = listener
+    }
+
     private val _syncAppliedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val syncAppliedEvents: SharedFlow<Unit> = _syncAppliedEvents.asSharedFlow()
 
@@ -72,10 +80,23 @@ class KokinaSyncManager(
 
     /**
      * Uygulama arka plandan ön plana döndüğünde (`ON_RESUME`) çağrılır:
-     * kısa bir debounce (4 sn) ile otomatik hızlı çekim yapar.
+     * Realtime soketini açar ve kısa debounce (4 sn) ile otomatik hızlı çekim yapar.
      */
     fun onAppResumed() {
+        syncScope.launch {
+            val prefs = preferencesRepository.getPreferencesOnce()
+            if (prefs.supabaseConfig.isAuthenticated && realtimeClient.connectionState.value == RealtimeConnectionState.DISCONNECTED) {
+                startRealtimeIfConfigured()
+            }
+        }
         triggerForegroundSyncIfDue()
+    }
+
+    /**
+     * Uygulama ekrandan ayrıldığında (`ON_PAUSE`) WebSocket'i hemen kapatır (arka planda 0 pil).
+     */
+    fun onAppPaused() {
+        realtimeClient.disconnect()
     }
 
     private fun triggerForegroundSyncIfDue() {
@@ -124,6 +145,107 @@ class KokinaSyncManager(
             return@withContext SyncResult.Failure(msg)
         }
 
+        return@withContext finalizeAuthenticatedSession(
+            normalizedUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            session = session,
+            deviceId = deviceId
+        )
+    }
+
+    suspend fun signUpSupabase(
+        displayName: String,
+        email: String,
+        password: String
+    ): Result<AuthSignUpResult> = withContext(BackgroundSyncDispatcher.dispatcher) {
+        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+        val publishableKey = SupabaseConstants.PUBLISHABLE_KEY
+        if (displayName.isBlank() || email.isBlank() || password.length < 6) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Ad, e-posta ve en az 6 karakterlik şifre gereklidir.")
+            )
+        }
+
+        val signUpResult = supabaseClient.signUpWithEmail(
+            rawUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            displayName = displayName.trim(),
+            email = email.trim(),
+            password = password
+        )
+
+        val parsed = signUpResult.getOrElse { err ->
+            val msg = err.message ?: "Kayıt başarısız."
+            preferencesRepository.updateSupabaseStatus(msg)
+            return@withContext Result.failure(err)
+        }
+
+        if (parsed is AuthSignUpResult.Authenticated) {
+            val deviceId = preferencesRepository.getOrCreateDeviceId()
+            finalizeAuthenticatedSession(
+                normalizedUrl = normalizedUrl,
+                publishableKey = publishableKey,
+                session = SupabaseAuthSession(
+                    accessToken = parsed.session.accessToken,
+                    refreshToken = parsed.session.refreshToken,
+                    expiresAtMillis = parsed.session.expiresAtMillis,
+                    userId = parsed.session.userId,
+                    email = parsed.session.email
+                ),
+                deviceId = deviceId
+            )
+        }
+        Result.success(parsed)
+    }
+
+    suspend fun verifySignUpOtpAndSync(
+        email: String,
+        token: String
+    ): SyncResult = withContext(BackgroundSyncDispatcher.dispatcher) {
+        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+        val publishableKey = SupabaseConstants.PUBLISHABLE_KEY
+        val deviceId = preferencesRepository.getOrCreateDeviceId()
+
+        val verifyResult = supabaseClient.verifySignUpOtp(
+            rawUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            email = email.trim(),
+            token = token
+        )
+        val session = verifyResult.getOrElse { err ->
+            val msg = err.message ?: "Doğrulama başarısız."
+            preferencesRepository.updateSupabaseStatus(msg)
+            return@withContext SyncResult.Failure(msg)
+        }
+        finalizeAuthenticatedSession(
+            normalizedUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            session = session,
+            deviceId = deviceId
+        )
+    }
+
+    suspend fun resendSignUpOtp(email: String): Result<Unit> =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+            supabaseClient.resendSignUpOtp(
+                rawUrl = normalizedUrl,
+                publishableKey = SupabaseConstants.PUBLISHABLE_KEY,
+                email = email.trim()
+            )
+        }
+
+    suspend fun getFreshSupabaseConfig(): SupabaseConfig? =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            ensureFreshSupabaseConfig()
+        }
+
+    private suspend fun finalizeAuthenticatedSession(
+        normalizedUrl: String,
+        publishableKey: String,
+        session: SupabaseAuthSession,
+        deviceId: String
+    ): SyncResult {
         val updatedConfig = SupabaseConfig(
             projectUrl = normalizedUrl,
             publishableKey = publishableKey,
@@ -134,13 +256,13 @@ class KokinaSyncManager(
             userId = session.userId,
             deviceId = deviceId,
             lastSyncedAtMillis = 0L,
-            lastSyncStatus = "Giriş başarılı, eşitleniyor..."
+            lastSyncStatus = "Giriş başarılı, yerel verilerin korunarak eşitleniyor..."
         )
         preferencesRepository.setSupabaseConfig(updatedConfig)
 
         val syncRes = syncSupabaseInternal(silent = false)
         startRealtimeIfConfigured()
-        return@withContext syncRes
+        return syncRes
     }
 
     suspend fun signOutSupabase() {
@@ -176,6 +298,9 @@ class KokinaSyncManager(
                 syncScope.launch {
                     handleRealtimeRemoteEnvelope(remoteEnvelope)
                 }
+            },
+            onSocialTableChanged = { table ->
+                onSocialTableChangedListener?.invoke(table)
             }
         )
     }

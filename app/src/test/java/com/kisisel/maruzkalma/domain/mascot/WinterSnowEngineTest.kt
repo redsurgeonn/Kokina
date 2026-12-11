@@ -94,4 +94,27 @@ class WinterSnowEngineTest {
         repeat(400) { p.step(0.016f, 0f) }
         assertTrue(p.isSettled(0f))
     }
+
+    @Test
+    fun `snow policy requires enabled and foreground and ignores single scale false positive`() {
+        assertTrue(WinterSnowPolicy.shouldAnimateSnow(snowEnabled = true, isForeground = true, animationsRemoved = false))
+        assertFalse(WinterSnowPolicy.shouldAnimateSnow(snowEnabled = false, isForeground = true, animationsRemoved = false))
+        assertFalse(WinterSnowPolicy.shouldAnimateSnow(snowEnabled = true, isForeground = false, animationsRemoved = false))
+        assertFalse(WinterSnowPolicy.shouldAnimateSnow(snowEnabled = true, isForeground = true, animationsRemoved = true))
+
+        assertTrue(WinterSnowPolicy.isAnimationsRemoved(0f, 0f, 0f))
+        assertFalse(WinterSnowPolicy.isAnimationsRemoved(0f, 1f, 1f))
+        assertFalse(WinterSnowPolicy.isAnimationsRemoved(0.5f, 0.5f, 0.5f))
+        assertFalse(WinterSnowPolicy.isAnimationsRemoved(1f, 1f, 1f))
+    }
+
+    @Test
+    fun `winter season helper defaults on only in December through February`() {
+        assertTrue(WinterSeasonHelper.isWinterMonth(12))
+        assertTrue(WinterSeasonHelper.isWinterMonth(1))
+        assertTrue(WinterSeasonHelper.isWinterMonth(2))
+        assertFalse(WinterSeasonHelper.isWinterMonth(3))
+        assertFalse(WinterSeasonHelper.isWinterMonth(7))
+        assertFalse(WinterSeasonHelper.isWinterMonth(11))
+    }
 }

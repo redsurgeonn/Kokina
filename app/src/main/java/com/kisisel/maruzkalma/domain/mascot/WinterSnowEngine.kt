@@ -21,11 +21,31 @@ fun edgeFadeAlpha(u: Float, v: Float, margin: Float = 0.25f): Float {
 }
 
 /**
+ * Kar animasyonu görünürlük politikası:
+ * - Kış efekti açık, uygulama ön planda ve sistem "Animasyonları Kaldır" kapalıyken aktif.
+ */
+object WinterSnowPolicy {
+    fun shouldAnimateSnow(
+        snowEnabled: Boolean,
+        isForeground: Boolean,
+        animationsRemoved: Boolean
+    ): Boolean = snowEnabled && isForeground && !animationsRemoved
+
+    fun isAnimationsRemoved(
+        animatorDurationScale: Float,
+        transitionAnimationScale: Float,
+        windowAnimationScale: Float
+    ): Boolean = animatorDurationScale == 0f &&
+        transitionAnimationScale == 0f &&
+        windowAnimationScale == 0f
+}
+
+/**
  * Sakin akışlı mikro kar motoru: sabit FloatArray havuzu (kare başına 0 GC), rüzgar tepkisi ve
  * hareketsizlikte yumuşakça sönüp 0 FPS uykuya geçen yaşam döngüsü.
  */
 class WinterSnowEngine(
-    val maxParticles: Int = 14,
+    val maxParticles: Int = 18,
     private val idleSleepSec: Float = 19.5f,
     private val idleFadeDurationSec: Float = 2.0f,
     private val random: Random = Random.Default
@@ -63,8 +83,8 @@ class WinterSnowEngine(
         for (i in 0 until maxParticles) {
             u[i] = 0.06f + random.nextFloat() * 0.88f
             v[i] = random.nextFloat()
-            fallSpeed[i] = 0.10f + random.nextFloat() * 0.08f
-            radiusDp[i] = 1.0f + random.nextFloat() * 0.8f
+            fallSpeed[i] = 0.11f + random.nextFloat() * 0.09f
+            radiusDp[i] = 1.2f + random.nextFloat() * 0.9f
             swayPhase[i] = random.nextFloat() * 6.2831855f
             swayFreq[i] = 1.2f + random.nextFloat() * 1.0f
             swayAmp[i] = 0.025f + random.nextFloat() * 0.03f

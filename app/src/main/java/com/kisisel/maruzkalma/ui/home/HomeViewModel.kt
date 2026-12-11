@@ -10,6 +10,7 @@ import com.kisisel.maruzkalma.data.preferences.UserPreferences
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.sync.SocialRepository
 import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 import com.kisisel.maruzkalma.domain.evaluation.EvaluationFeedbackGenerator
 import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
@@ -22,6 +23,9 @@ import com.kisisel.maruzkalma.domain.model.SkipReason
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.score.ScoreCalculator
+import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
+import com.kisisel.maruzkalma.domain.sync.SharedCompletionMatcher
+import com.kisisel.maruzkalma.domain.sync.SocialCacheState
 import com.kisisel.maruzkalma.domain.update.VersionComparator
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.timer.FocusAlarmScheduler
@@ -46,6 +50,7 @@ class HomeViewModel(
     private val repository: ExposureRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val syncManager: KokinaSyncManager,
+    private val socialRepository: SocialRepository,
     private val updateChecker: GitHubUpdateChecker
 ) : ViewModel() {
 
@@ -90,7 +95,8 @@ class HomeViewModel(
         todayLogsFlow,
         selectedFocusTaskIdFlow,
         islandBannerFlow,
-        dialogStateFlow
+        dialogStateFlow,
+        socialRepository.socialState
     ) { values ->
         val dateKey = values[0] as String
         val selectedTab = values[1] as HomeTab
@@ -105,6 +111,7 @@ class HomeViewModel(
         val selectedFocusId = values[7] as Long?
         val islandBanner = values[8] as IslandBanner?
         val dialogs = values[9] as DialogState
+        val socialState = values[10] as SocialCacheState
 
         val tasksById = allActiveTasks.associateBy { it.id }
         val todayScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
@@ -139,6 +146,34 @@ class HomeViewModel(
             currentVersion = BuildConfig.VERSION_NAME
         ) && prefs.updateCache.latestReleaseUrl.isNotBlank()
 
+        val myUid = prefs.supabaseConfig.userId
+        val isSignedIn = prefs.supabaseConfig.isAuthenticated
+        val acceptedFriends = if (isSignedIn) {
+            SharedCompletionMatcher.resolveAcceptedFriends(socialState, myUid)
+        } else {
+            emptyList()
+        }
+        val sharedTasks = if (isSignedIn) {
+            SharedCompletionMatcher.resolveItems(
+                state = socialState,
+                myUserId = myUid,
+                itemType = SharedCompletionMatcher.ITEM_TYPE_TASK,
+                localTodayKey = dateKey
+            )
+        } else {
+            emptyList()
+        }
+        val sharedRoutines = if (isSignedIn) {
+            SharedCompletionMatcher.resolveItems(
+                state = socialState,
+                myUserId = myUid,
+                itemType = SharedCompletionMatcher.ITEM_TYPE_ROUTINE,
+                localTodayKey = dateKey
+            )
+        } else {
+            emptyList()
+        }
+
         HomeUiState(
             currentDateKey = dateKey,
             selectedTab = selectedTab,
@@ -165,7 +200,11 @@ class HomeViewModel(
             availableUpdateUrl = if (hasUpdate) prefs.updateCache.latestReleaseUrl else null,
             snackbarMessage = dialogs.snackbarMessage,
             mascotGravityEnabled = prefs.mascotGravityEnabled,
-            winterSnowEnabled = prefs.winterSnowEnabled
+            winterSnowEnabled = prefs.winterSnowEnabled,
+            isSignedIn = isSignedIn,
+            acceptedFriends = acceptedFriends,
+            sharedTasks = sharedTasks,
+            sharedRoutines = sharedRoutines
         )
     }.stateIn(
         scope = viewModelScope,
@@ -184,9 +223,14 @@ class HomeViewModel(
         syncManager.onAppBackgrounded()
     }
 
+    fun onForegroundPaused() {
+        syncManager.onAppPaused()
+    }
+
     fun onForegroundResumed() {
         suppressQueueUntilResume = false
         syncManager.onAppResumed()
+        socialRepository.triggerRefreshAsync()
         viewModelScope.launch {
             val today = DateKeyProvider.todayKey()
             val rolledOver = repository.syncDayRolloverIfNeeded(today)
@@ -514,6 +558,62 @@ class HomeViewModel(
             }
             dialogStateFlow.update { it.copy(editorFlow = null) }
             showSnackbar("Görev arşivlendi; geçmiş kayıtları korundu.")
+        }
+    }
+
+    fun createSharedItem(
+        title: String,
+        type: TaskType,
+        partnerId: String,
+        friendshipId: String
+    ) {
+        val cleaned = title.trim()
+        if (cleaned.isEmpty()) return
+        val itemType = if (type == TaskType.DAILY_ROUTINE) {
+            SharedCompletionMatcher.ITEM_TYPE_ROUTINE
+        } else {
+            SharedCompletionMatcher.ITEM_TYPE_TASK
+        }
+        viewModelScope.launch {
+            val res = socialRepository.createSharedItem(
+                title = cleaned,
+                itemType = itemType,
+                partnerId = partnerId,
+                friendshipId = friendshipId
+            )
+            dialogStateFlow.update { it.copy(editorFlow = null) }
+            res.fold(
+                onSuccess = {
+                    val label = if (type == TaskType.DAILY_ROUTINE) "Ortak rutin eklendi." else "Ortak görev eklendi."
+                    showSnackbar(label)
+                },
+                onFailure = { err ->
+                    showSnackbar(err.message ?: "Ortak öğe oluşturulamadı.")
+                }
+            )
+        }
+    }
+
+    fun toggleSharedItemCompletion(item: ResolvedSharedItem) {
+        viewModelScope.launch {
+            val res = socialRepository.toggleOwnCompletion(
+                itemId = item.item.id,
+                itemType = item.item.itemType,
+                localTodayKey = currentDateKeyFlow.value
+            )
+            res.onFailure { err ->
+                showSnackbar(err.message ?: "Ortak tik güncellenemedi.")
+            }
+        }
+    }
+
+    fun deleteSharedItem(itemId: String) {
+        viewModelScope.launch {
+            val res = socialRepository.deleteSharedItem(itemId)
+            res.fold(
+                onSuccess = { showSnackbar("Ortak öğe silindi.") },
+                onFailure = { err -> showSnackbar(err.message ?: "Ortak öğe silinemedi.") }
+            )
         }
     }
 

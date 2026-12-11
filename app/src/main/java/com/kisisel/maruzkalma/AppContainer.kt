@@ -6,6 +6,8 @@ import com.kisisel.maruzkalma.data.local.AppDatabase
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.sync.SocialCacheStore
+import com.kisisel.maruzkalma.data.sync.SocialRepository
 import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 
 class AppContainer(context: Context) {
@@ -17,6 +19,10 @@ class AppContainer(context: Context) {
         appContext = appContext,
         database = database,
         preferencesRepository = preferencesRepository
+    )
+    val socialRepository: SocialRepository = SocialRepository(
+        cacheStore = SocialCacheStore(appContext),
+        syncManager = syncManager
     )
     val exposureRepository: ExposureRepository = ExposureRepository(
         appContext = appContext,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -76,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.BuildConfig
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.sync.FriendCodeFormatter
+import com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState
 import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import com.kisisel.maruzkalma.ui.components.TactileButton
@@ -85,6 +88,11 @@ import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 import com.kisisel.maruzkalma.worker.NotificationHelper
+
+private enum class AuthTabMode(val labelTr: String) {
+    SIGN_IN("Giriş Yap"),
+    SIGN_UP("Kayıt Ol")
+}
 
 private enum class NotificationTarget {
     DAILY_REMINDER,
@@ -359,72 +367,201 @@ fun SettingsScreen(
             }
 
             item(key = "supabase_sync_section") {
+                var authTab by remember { mutableStateOf(AuthTabMode.SIGN_IN) }
+                var sbDisplayName by remember { mutableStateOf("") }
                 var sbEmail by remember(state.supabaseConfig.email) {
                     mutableStateOf(state.supabaseConfig.email)
                 }
                 var sbPassword by remember { mutableStateOf("") }
                 var passwordVisible by remember { mutableStateOf(false) }
+                var otpCode by remember(state.pendingOtpEmail) { mutableStateOf("") }
+                var friendCodeInput by remember { mutableStateOf("") }
 
                 SettingsSectionCard(
-                    title = "Hesap ve Senkronizasyon",
-                    subtitle = "Verilerin hesabınla cihazlar arasında anlık eşitlenir."
+                    title = "Hesap ve Arkadaşlar",
+                    subtitle = "Verilerin cihazlar arasında anlık eşitlenir; Kokina Kodu ile arkadaşlarınla ortak görev paylaşabilirsin."
                 ) {
                     if (!state.supabaseConfig.isAuthenticated) {
-                        OutlinedTextField(
-                            value = sbEmail,
-                            onValueChange = { sbEmail = it },
-                            label = { Text("E-posta") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        val pendingEmail = state.pendingOtpEmail
+                        if (pendingEmail != null) {
+                            Text(
+                                text = "$pendingEmail adresine gelen 6 haneli doğrulama kodunu gir.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tactile.onSurface
+                            )
 
-                        OutlinedTextField(
-                            value = sbPassword,
-                            onValueChange = { sbPassword = it },
-                            label = { Text("Şifre") },
-                            singleLine = true,
-                            visualTransformation = if (passwordVisible) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                    Icon(
-                                        imageVector = if (passwordVisible) {
-                                            Icons.Outlined.VisibilityOff
-                                        } else {
-                                            Icons.Outlined.Visibility
-                                        },
-                                        contentDescription = if (passwordVisible) "Şifreyi gizle" else "Şifreyi göster",
-                                        tint = tactile.onSurfaceVariant
+                            OutlinedTextField(
+                                value = otpCode,
+                                onValueChange = { raw ->
+                                    otpCode = raw.filter { it.isDigit() }.take(6)
+                                },
+                                label = { Text("6 Haneli Doğrulama Kodu") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            TactileButton(
+                                onClick = { viewModel.verifySignUpOtp(otpCode) },
+                                enabled = !state.isBusy && otpCode.length == 6,
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Doğrula ve Giriş Yap",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val resendLabel = if (state.otpResendCountdownSec > 0) {
+                                    "Tekrar Gönder (${state.otpResendCountdownSec} sn)"
+                                } else {
+                                    "Kodu Tekrar Gönder"
+                                }
+                                TactileButton(
+                                    onClick = viewModel::resendSignUpOtp,
+                                    enabled = !state.isBusy && state.otpResendCountdownSec == 0,
+                                    variant = TactileButtonVariant.SECONDARY,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = resendLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tactile.onSurface
                                     )
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
 
-                        TactileButton(
-                            onClick = {
-                                viewModel.signInSupabase(sbEmail, sbPassword)
-                                sbPassword = ""
-                            },
-                            enabled = !state.isBusy && sbEmail.isNotBlank() && sbPassword.isNotBlank(),
-                            variant = TactileButtonVariant.ACCENT,
-                            accentFillOverride = semantic.amberFill,
-                            accentEdgeOverride = semantic.amberEdge,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Giriş Yap",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = semantic.onAmber
+                                TactileButton(
+                                    onClick = {
+                                        otpCode = ""
+                                        viewModel.cancelPendingOtp()
+                                    },
+                                    enabled = !state.isBusy,
+                                    variant = TactileButtonVariant.GHOST
+                                ) {
+                                    Text(
+                                        text = "Geri",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            TactileSegmentedControl(
+                                options = AuthTabMode.entries,
+                                selected = authTab,
+                                onSelect = { authTab = it },
+                                labelProvider = { it.labelTr }
                             )
+
+                            if (authTab == AuthTabMode.SIGN_UP) {
+                                OutlinedTextField(
+                                    value = sbDisplayName,
+                                    onValueChange = { sbDisplayName = it },
+                                    label = { Text("Görünen Ad") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = sbEmail,
+                                onValueChange = { sbEmail = it },
+                                label = { Text("E-posta") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = sbPassword,
+                                onValueChange = { sbPassword = it },
+                                label = { Text(if (authTab == AuthTabMode.SIGN_UP) "Şifre (en az 6 karakter)" else "Şifre") },
+                                singleLine = true,
+                                visualTransformation = if (passwordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Icon(
+                                            imageVector = if (passwordVisible) {
+                                                Icons.Outlined.VisibilityOff
+                                            } else {
+                                                Icons.Outlined.Visibility
+                                            },
+                                            contentDescription = if (passwordVisible) "Şifreyi gizle" else "Şifreyi göster",
+                                            tint = tactile.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (authTab == AuthTabMode.SIGN_IN) {
+                                TactileButton(
+                                    onClick = {
+                                        viewModel.signInSupabase(sbEmail, sbPassword)
+                                        sbPassword = ""
+                                    },
+                                    enabled = !state.isBusy && sbEmail.isNotBlank() && sbPassword.isNotBlank(),
+                                    variant = TactileButtonVariant.ACCENT,
+                                    accentFillOverride = semantic.amberFill,
+                                    accentEdgeOverride = semantic.amberEdge,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Giriş Yap",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.onAmber
+                                    )
+                                }
+                            } else {
+                                TactileButton(
+                                    onClick = {
+                                        viewModel.signUpSupabase(sbDisplayName, sbEmail, sbPassword)
+                                    },
+                                    enabled = !state.isBusy &&
+                                        sbDisplayName.isNotBlank() &&
+                                        sbEmail.isNotBlank() &&
+                                        sbPassword.length >= 6,
+                                    variant = TactileButtonVariant.ACCENT,
+                                    accentFillOverride = semantic.amberFill,
+                                    accentEdgeOverride = semantic.amberEdge,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Kayıt Ol",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = semantic.onAmber
+                                    )
+                                }
+                                Text(
+                                    text = "Mevcut yerel görev ve rutinlerin silinmez, yeni hesabınla korunur.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                            }
                         }
                     } else {
                         val statusBadgeShape = RoundedCornerShape(8.dp)
-                        val isConnected = state.realtimeState == com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState.CONNECTED
+                        val isConnected = state.realtimeState == RealtimeConnectionState.CONNECTED
+                        val displayName = state.myProfile?.displayName?.takeIf { it.isNotBlank() }
+                        val formattedMyCode = state.myProfile?.friendCode
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { FriendCodeFormatter.formatDisplay(it) }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -433,11 +570,18 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = state.supabaseConfig.email.ifBlank { "Bağlı hesap" },
+                                    text = displayName ?: state.supabaseConfig.email.ifBlank { "Bağlı hesap" },
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tactile.onSurface
                                 )
+                                if (displayName != null && state.supabaseConfig.email.isNotBlank()) {
+                                    Text(
+                                        text = state.supabaseConfig.email,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                }
                                 if (state.supabaseConfig.lastSyncedAtMillis > 0L) {
                                     val formatted = remember(state.supabaseConfig.lastSyncedAtMillis) {
                                         SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
@@ -466,6 +610,48 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isConnected) semantic.onRoutines else tactile.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (formattedMyCode != null) {
+                            val codeBoxShape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codeBoxShape)
+                                    .background(tactile.surfaceVariant)
+                                    .border(1.5.dp, tactile.cardBorder, codeBoxShape)
+                                    .clickable {
+                                        copyTextToClipboard(
+                                            context = context,
+                                            label = "Kokina Kodu",
+                                            text = formattedMyCode
+                                        )
+                                        viewModel.showMessage("Kokina Kodu kopyalandı: $formattedMyCode")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "Kokina Kodun",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formattedMyCode,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tactile.onSurface
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Kokina Kodunu Kopyala",
+                                    tint = tactile.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -509,6 +695,248 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = tactile.onSurface
                                 )
+                            }
+                        }
+
+                        HorizontalDivider(color = tactile.cardBorder)
+
+                        // Tek satırlık Arkadaş Kodu Gir alanı
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = friendCodeInput,
+                                onValueChange = { raw ->
+                                    friendCodeInput = FriendCodeFormatter.formatDisplay(raw)
+                                },
+                                label = { Text("Arkadaş Kodu Gir") },
+                                placeholder = { Text("XXX-XXX") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TactileButton(
+                                onClick = {
+                                    val submitted = friendCodeInput
+                                    friendCodeInput = ""
+                                    viewModel.sendFriendRequest(submitted)
+                                },
+                                enabled = !state.isBusy && FriendCodeFormatter.isValid(friendCodeInput),
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.routinesFill,
+                                accentEdgeOverride = semantic.routinesEdge,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = "Ekle",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onRoutines
+                                )
+                            }
+                        }
+
+                        // Gelen bekleyen arkadaşlık istekleri
+                        if (state.incomingFriendRequests.isNotEmpty()) {
+                            Text(
+                                text = "Gelen İstekler",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tactile.onSurface
+                            )
+                            state.incomingFriendRequests.forEach { req ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tactile.surfaceVariant)
+                                        .border(1.dp, tactile.cardBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tactile.onSurface
+                                        )
+                                        if (req.friendCode.isNotBlank()) {
+                                            Text(
+                                                text = req.friendCode,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tactile.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(semantic.routinesFill)
+                                                .border(1.5.dp, semantic.routinesEdge, RoundedCornerShape(9.dp))
+                                                .clickable(enabled = !state.isBusy) {
+                                                    viewModel.acceptFriendRequest(req.friendshipId)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = KokinaIcons.Check,
+                                                contentDescription = "Kabul Et",
+                                                tint = semantic.onRoutines,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(tactile.cardBackground)
+                                                .border(1.5.dp, tactile.cardBorder, RoundedCornerShape(9.dp))
+                                                .clickable(enabled = !state.isBusy) {
+                                                    viewModel.removeOrRejectFriendship(req.friendshipId, isReject = true)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = KokinaIcons.Close,
+                                                contentDescription = "Reddet",
+                                                tint = tactile.onSurfaceVariant,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Gönderilen bekleyen istekler
+                        if (state.outgoingFriendRequests.isNotEmpty()) {
+                            Text(
+                                text = "Gönderilen İstekler",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tactile.onSurfaceVariant
+                            )
+                            state.outgoingFriendRequests.forEach { req ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tactile.surfaceVariant)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${req.displayName} · Onay bekliyor",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tactile.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !state.isBusy) {
+                                                viewModel.removeOrRejectFriendship(req.friendshipId, isReject = true)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = KokinaIcons.Close,
+                                            contentDescription = "İsteği İptal Et",
+                                            tint = tactile.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Kabul edilmiş arkadaşlar
+                        Text(
+                            text = "Arkadaşlarım (${state.acceptedFriends.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactile.onSurface
+                        )
+                        if (state.acceptedFriends.isEmpty()) {
+                            Text(
+                                text = "Henüz arkadaşın yok. Kodunu paylaş veya arkadaş kodu gir.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tactile.onSurfaceVariant
+                            )
+                        } else {
+                            state.acceptedFriends.forEach { friend ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tactile.surfaceVariant)
+                                        .border(1.dp, tactile.cardBorder, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(semantic.routinesFill)
+                                                .border(1.dp, semantic.routinesEdge, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = friend.initial,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = semantic.onRoutines
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = friend.displayName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tactile.onSurface
+                                            )
+                                            if (friend.friendCode.isNotBlank()) {
+                                                Text(
+                                                    text = friend.friendCode,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tactile.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(tactile.cardBackground)
+                                            .border(1.dp, tactile.cardBorder, RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !state.isBusy) {
+                                                viewModel.removeOrRejectFriendship(friend.friendshipId, isReject = false)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = KokinaIcons.Close,
+                                            contentDescription = "Arkadaşlıktan Çıkar",
+                                            tint = tactile.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

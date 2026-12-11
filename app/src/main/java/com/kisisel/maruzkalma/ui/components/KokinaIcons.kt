@@ -313,4 +313,26 @@ object KokinaIcons {
             }
         }.build()
     }
+
+    val Close: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "KokinaClose",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = tintBrush,
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6.0f, 6.0f)
+                lineTo(18.0f, 18.0f)
+                moveTo(18.0f, 6.0f)
+                lineTo(6.0f, 18.0f)
+            }
+        }.build()
+    }
 }

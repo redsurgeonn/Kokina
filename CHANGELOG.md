@@ -1,5 +1,18 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.6.0 — 2026-12-11
+Android sürümü (`versionCode = 18`, `versionName = "1.6.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve Düzeltmeler
+- **Android Kar Yağışı Kök Neden Düzeltmesi (`KokinaMascot`, `WinterSnowEngine`, `HomeScreen`, `SystemMotionPolicy`)**:
+  - `HomeScreen` üst barındaki Material3 `TopAppBar` (`clipToBounds`) kaynaklı kar alanı/bere kesilmesi giderildi; `52.dp` maskot yerleşimi korunarak unclipped üst bar ve `zIndex` ile dış %25 `smoothstep` (`edgeFadeAlpha`) erimesi garanti altına alındı.
+  - `SystemMotionPolicy` içindeki Pil Tasarrufu (`isPowerSaveMode`) ve tekil ölçek yanlış pozitifleri kaldırıldı (yalnızca gerçek sistem "Animasyonları Kaldır" durumunda kısıtlanır).
+  - R8 full-mode güvenli `snowFrameTick` okuması, aydınlık/karanlık tema kontrast iyileştirmesi (`#6B849E` / `#F8FAFC`), ~7 sn mat beyaz kar birikmesi ve 18–20 sn hareketsizlikte 0 FPS uykuya geçerken birikmiş karın statik kalması doğrulandı.
+- **6 Haneli OTP E-posta Doğrulamalı Hesap Açma & Giriş**: Ayarlar ekranı **"Hesap ve Arkadaşlar"** kartına dönüştürüldü (`Giriş Yap` / `Kayıt Ol`, `/auth/v1/signup`, 6 haneli `/auth/v1/verify` ve 60 sn geri sayımlı `/auth/v1/resend`). İlk girişte mevcut yerel görev ve rutinler silinmeden korunup eşitlenir.
+- **Kokina Kodu (`XXX-XXX`) ile Arkadaş Eşleşmesi**: `profiles` tablosundan görünen ad ve tek tıkla kopyalanabilir 6 haneli Kokina Kodu, tek satırlık `Arkadaş Kodu Gir` (`lookup_profile_by_code`), gelen isteklerde vektör ikonlu `Kabul Et` / `Reddet` ve arkadaş listesi yönetimi eklendi.
+- **İkili Tikli Ortak Görev & Rutinler (Sıfır Room Migration)**: Profil, arkadaş, `shared_items` ve `shared_completions` önbelleği ayrı hafif yerel JSON dosyasında saklanır. Yeni görev/rutin ekleme formunda tek satırlık paylaşım seçicisi (`Sadece Ben` veya kabul edilmiş arkadaşlar), mevcut Görevler/Rutinler listelerinde sol kendi tiki (`1970-01-01` / yerel `YYYY-MM-DD`) ve sağda minimal partner halkası/mat zümrüt rozeti eklendi. Realtime aboneliği yalnızca ekrandayken (`ON_RESUME` → `ON_PAUSE`) açıktır.
+- **Birim Testleri**: OTP yanıt çözümleme, `FriendCodeFormatter`, ikili tik (`shared_completions`) eşleştirme ve kar politikası testleri eklendi.
+
 ## v1.5.3 — 2026-12-11
 Android sürümü (`versionCode = 17`, `versionName = "1.5.3"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

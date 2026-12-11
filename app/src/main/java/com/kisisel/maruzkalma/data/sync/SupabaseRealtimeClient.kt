@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Yalnızca uygulama ön plandayken (`ON_START` -> `ON_STOP`) çalışan minimum pil tüketimli
+ * Yalnızca uygulama ön plandayken (`ON_RESUME` -> `ON_PAUSE`) çalışan minimum pil tüketimli
  * Supabase Realtime WebSocket istemcisi. Arka planda sıfır soket tutar.
  */
 class SupabaseRealtimeClient(
@@ -55,7 +55,8 @@ class SupabaseRealtimeClient(
         accessToken: String,
         userId: String,
         localDeviceId: String,
-        onRemoteEnvelope: (SupabaseSyncEnvelope) -> Unit
+        onRemoteEnvelope: (SupabaseSyncEnvelope) -> Unit,
+        onSocialTableChanged: (String) -> Unit = {}
     ) {
         disconnect()
         val wsUrl = SupabaseUrlNormalizer.toRealtimeWebSocketUrl(rawRootUrl, publishableKey)
@@ -72,8 +73,8 @@ class SupabaseRealtimeClient(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     _connectionState.value = RealtimeConnectionState.CONNECTED
-                    val joinMsg = buildPhxJoinMessage(userId = userId, accessToken = accessToken)
-                    webSocket.send(joinMsg)
+                    webSocket.send(buildPhxJoinMessage(userId = userId, accessToken = accessToken))
+                    webSocket.send(buildSocialPhxJoinMessage(accessToken = accessToken))
                     startHeartbeat(webSocket)
                 }
 
@@ -81,7 +82,8 @@ class SupabaseRealtimeClient(
                     handleIncomingMessage(
                         raw = text,
                         localDeviceId = localDeviceId,
-                        onRemoteEnvelope = onRemoteEnvelope
+                        onRemoteEnvelope = onRemoteEnvelope,
+                        onSocialTableChanged = onSocialTableChanged
                     )
                 }
 
@@ -162,23 +164,61 @@ class SupabaseRealtimeClient(
         }.toString()
     }
 
+    private fun buildSocialPhxJoinMessage(accessToken: String): String {
+        val ref = refCounter.incrementAndGet().toString()
+        val tables = listOf("friendships", "shared_items", "shared_completions")
+        val filters = tables.map { tableName ->
+            buildJsonObject {
+                put("event", "*")
+                put("schema", "public")
+                put("table", tableName)
+            }
+        }
+        return buildJsonObject {
+            put("topic", "realtime:public:kokina_social")
+            put("event", "phx_join")
+            put(
+                "payload",
+                buildJsonObject {
+                    put(
+                        "config",
+                        buildJsonObject {
+                            put("broadcast", buildJsonObject { put("self", false) })
+                            put("presence", buildJsonObject { put("key", "") })
+                            put("postgres_changes", JsonArray(filters))
+                        }
+                    )
+                    put("access_token", accessToken)
+                }
+            )
+            put("ref", ref)
+        }.toString()
+    }
+
     private fun handleIncomingMessage(
         raw: String,
         localDeviceId: String,
-        onRemoteEnvelope: (SupabaseSyncEnvelope) -> Unit
+        onRemoteEnvelope: (SupabaseSyncEnvelope) -> Unit,
+        onSocialTableChanged: (String) -> Unit
     ) {
         runCatching {
             val root = json.parseToJsonElement(raw).jsonObject
             val event = root["event"]?.jsonPrimitive?.content ?: return
             if (event != "postgres_changes") return
 
-            val recordObj = root["payload"]
+            val dataObj = root["payload"]
                 ?.jsonObject
                 ?.get("data")
                 ?.jsonObject
-                ?.get("record")
-                ?.jsonObject
                 ?: return
+
+            val table = dataObj["table"]?.jsonPrimitive?.content.orEmpty()
+            if (table == "friendships" || table == "shared_items" || table == "shared_completions") {
+                onSocialTableChanged(table)
+                return
+            }
+
+            val recordObj = dataObj["record"]?.jsonObject ?: return
 
             val envelope = SupabaseCodec.decodeEnvelope(recordObj.toString()) ?: return
             if (envelope.deviceId.isNotBlank() && envelope.deviceId == localDeviceId) {

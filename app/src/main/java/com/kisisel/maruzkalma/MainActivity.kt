@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     Lifecycle.Event.ON_START -> homeViewModel.onAppStarted()
                     Lifecycle.Event.ON_RESUME -> homeViewModel.onForegroundResumed()
+                    Lifecycle.Event.ON_PAUSE -> homeViewModel.onForegroundPaused()
                     Lifecycle.Event.ON_STOP -> homeViewModel.onAppStopped()
                     else -> Unit
                 }

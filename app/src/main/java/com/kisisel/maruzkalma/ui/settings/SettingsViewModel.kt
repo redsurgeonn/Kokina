@@ -10,11 +10,16 @@ import com.kisisel.maruzkalma.data.backup.BackupResult
 import com.kisisel.maruzkalma.data.preferences.UserPreferencesRepository
 import com.kisisel.maruzkalma.data.repository.ExposureRepository
 import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
+import com.kisisel.maruzkalma.data.sync.SocialRepository
 import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 import com.kisisel.maruzkalma.data.update.UpdateCheckResult
 import com.kisisel.maruzkalma.domain.model.ThemeMode
+import com.kisisel.maruzkalma.domain.sync.AuthSignUpResult
+import com.kisisel.maruzkalma.domain.sync.SharedCompletionMatcher
 import com.kisisel.maruzkalma.domain.sync.SyncResult
 import com.kisisel.maruzkalma.worker.WorkScheduler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,16 +33,24 @@ class SettingsViewModel(
     private val preferencesRepository: UserPreferencesRepository,
     private val backupManager: BackupManager,
     private val syncManager: KokinaSyncManager,
+    private val socialRepository: SocialRepository,
     private val updateChecker: GitHubUpdateChecker
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
+    private var otpCountdownJob: Job? = null
+
+    init {
+        socialRepository.triggerRefreshAsync()
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         preferencesRepository.preferencesFlow,
         syncManager.realtimeState,
+        socialRepository.socialState,
         transientState
-    ) { prefs, realtimeState, transient ->
+    ) { prefs, realtimeState, social, transient ->
+        val myUid = prefs.supabaseConfig.userId
         SettingsUiState(
             themeMode = prefs.themeMode,
             dailyScoreTarget = prefs.dailyScoreTarget,
@@ -53,6 +66,12 @@ class SettingsViewModel(
             syncConfig = prefs.syncConfig,
             supabaseConfig = prefs.supabaseConfig,
             realtimeState = realtimeState,
+            myProfile = social.myProfile,
+            acceptedFriends = SharedCompletionMatcher.resolveAcceptedFriends(social, myUid),
+            incomingFriendRequests = SharedCompletionMatcher.resolveIncomingRequests(social, myUid),
+            outgoingFriendRequests = SharedCompletionMatcher.resolveOutgoingRequests(social, myUid),
+            pendingOtpEmail = transient.pendingOtpEmail,
+            otpResendCountdownSec = transient.otpResendCountdownSec,
             updateCache = prefs.updateCache,
             isBusy = transient.isBusy,
             snackbarMessage = transient.snackbarMessage,
@@ -127,6 +146,9 @@ class SettingsViewModel(
                 email = email,
                 password = password
             )
+            if (result is SyncResult.Success) {
+                socialRepository.refreshAll()
+            }
             val message = when (result) {
                 is SyncResult.Success -> result.message
                 is SyncResult.Failure -> result.message
@@ -136,10 +158,156 @@ class SettingsViewModel(
         }
     }
 
+    fun signUpSupabase(displayName: String, email: String, password: String) {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = syncManager.signUpSupabase(
+                displayName = displayName,
+                email = email,
+                password = password
+            )
+            result.fold(
+                onSuccess = { outcome ->
+                    when (outcome) {
+                        is AuthSignUpResult.Authenticated -> {
+                            socialRepository.refreshAll()
+                            transientState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    pendingOtpEmail = null,
+                                    snackbarMessage = "Hesap oluşturuldu, yerel verilerin güvenle eşitlendi."
+                                )
+                            }
+                        }
+                        is AuthSignUpResult.PendingOtpVerification -> {
+                            startOtpResendCountdown()
+                            transientState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    pendingOtpEmail = outcome.email,
+                                    snackbarMessage = "E-postana 6 haneli doğrulama kodu gönderildi."
+                                )
+                            }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = err.message ?: "Kayıt tamamlanamadı."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun verifySignUpOtp(code: String) {
+        val email = transientState.value.pendingOtpEmail ?: return
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = syncManager.verifySignUpOtpAndSync(email = email, token = code)
+            if (result is SyncResult.Success) {
+                stopOtpResendCountdown()
+                socialRepository.refreshAll()
+                transientState.update {
+                    it.copy(
+                        isBusy = false,
+                        pendingOtpEmail = null,
+                        snackbarMessage = "Doğrulama tamamlandı, yerel verilerin korundu."
+                    )
+                }
+            } else {
+                val msg = when (result) {
+                    is SyncResult.Failure -> result.message
+                    else -> "Doğrulama başarısız."
+                }
+                transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
+            }
+        }
+    }
+
+    fun resendSignUpOtp() {
+        val email = transientState.value.pendingOtpEmail ?: return
+        if (transientState.value.otpResendCountdownSec > 0) return
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = syncManager.resendSignUpOtp(email)
+            res.fold(
+                onSuccess = {
+                    startOtpResendCountdown()
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = "6 haneli doğrulama kodu tekrar gönderildi."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = err.message ?: "Kod tekrar gönderilemedi."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelPendingOtp() {
+        stopOtpResendCountdown()
+        transientState.update { it.copy(pendingOtpEmail = null) }
+    }
+
+    fun sendFriendRequest(code: String) {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = socialRepository.sendFriendRequestByCode(code)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Arkadaş isteği gönderilemedi." }
+            )
+            transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
+        }
+    }
+
+    fun acceptFriendRequest(friendshipId: String) {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = socialRepository.acceptFriendRequest(friendshipId)
+            val msg = res.fold(
+                onSuccess = { "Arkadaşlık isteği kabul edildi." },
+                onFailure = { it.message ?: "İstek kabul edilemedi." }
+            )
+            transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
+        }
+    }
+
+    fun removeOrRejectFriendship(friendshipId: String, isReject: Boolean) {
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = socialRepository.removeOrRejectFriendship(friendshipId)
+            val msg = res.fold(
+                onSuccess = { if (isReject) "İstek reddedildi." else "Arkadaş listesinden çıkarıldı." },
+                onFailure = { it.message ?: "İşlem tamamlanamadı." }
+            )
+            transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
+        }
+    }
+
     fun signOutSupabase() {
         viewModelScope.launch {
+            stopOtpResendCountdown()
             syncManager.signOutSupabase()
-            showMessage("Hesaptan çıkış yapıldı; yerel verilerin korundu.")
+            socialRepository.clearLocalCache()
+            transientState.update {
+                it.copy(
+                    pendingOtpEmail = null,
+                    snackbarMessage = "Hesaptan çıkış yapıldı; yerel verilerin korundu."
+                )
+            }
         }
     }
 
@@ -147,6 +315,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             transientState.update { it.copy(isBusy = true) }
             val result = syncManager.syncNow(silent = false)
+            socialRepository.refreshAll()
             val message = when (result) {
                 is SyncResult.Success -> result.message
                 is SyncResult.Failure -> result.message
@@ -154,6 +323,23 @@ class SettingsViewModel(
             }
             transientState.update { it.copy(isBusy = false, snackbarMessage = message) }
         }
+    }
+
+    private fun startOtpResendCountdown() {
+        otpCountdownJob?.cancel()
+        otpCountdownJob = viewModelScope.launch {
+            for (sec in 60 downTo 1) {
+                transientState.update { it.copy(otpResendCountdownSec = sec) }
+                delay(1_000L)
+            }
+            transientState.update { it.copy(otpResendCountdownSec = 0) }
+        }
+    }
+
+    private fun stopOtpResendCountdown() {
+        otpCountdownJob?.cancel()
+        otpCountdownJob = null
+        transientState.update { it.copy(otpResendCountdownSec = 0) }
     }
 
     fun checkUpdatesManually() {
@@ -270,6 +456,8 @@ class SettingsViewModel(
 
     private data class TransientState(
         val isBusy: Boolean = false,
-        val snackbarMessage: String? = null
+        val snackbarMessage: String? = null,
+        val pendingOtpEmail: String? = null,
+        val otpResendCountdownSec: Int = 0
     )
 }

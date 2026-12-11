@@ -9,6 +9,8 @@ import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
+import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
+import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
 enum class HomeTab(val labelTr: String, val taskType: TaskType?) {
@@ -70,5 +72,9 @@ data class HomeUiState(
     val availableUpdateUrl: String? = null,
     val snackbarMessage: String? = null,
     val mascotGravityEnabled: Boolean = true,
-    val winterSnowEnabled: Boolean = false
+    val winterSnowEnabled: Boolean = false,
+    val isSignedIn: Boolean = false,
+    val acceptedFriends: List<ResolvedFriend> = emptyList(),
+    val sharedTasks: List<ResolvedSharedItem> = emptyList(),
+    val sharedRoutines: List<ResolvedSharedItem> = emptyList()
 )

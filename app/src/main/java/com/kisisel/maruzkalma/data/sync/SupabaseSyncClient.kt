@@ -1,5 +1,8 @@
 package com.kisisel.maruzkalma.data.sync
 
+import com.kisisel.maruzkalma.domain.sync.AuthSignUpResult
+import com.kisisel.maruzkalma.domain.sync.ParsedAuthSession
+import com.kisisel.maruzkalma.domain.sync.SupabaseAuthParser
 import com.kisisel.maruzkalma.domain.sync.SupabaseCodec
 import com.kisisel.maruzkalma.domain.sync.SupabaseSyncEnvelope
 import com.kisisel.maruzkalma.domain.sync.SupabaseUrlNormalizer
@@ -9,7 +12,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -154,25 +156,119 @@ class SupabaseSyncClient(
         }
     }
 
-    private fun parseAuthSession(rawBody: String, fallbackEmail: String): SupabaseAuthSession {
-        val obj = json.parseToJsonElement(rawBody).jsonObject
-        val accessToken = obj["access_token"]?.jsonPrimitive?.content.orEmpty()
-        val refreshToken = obj["refresh_token"]?.jsonPrimitive?.content.orEmpty()
-        val expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
-        val userObj = obj["user"]?.jsonObject
-        val userId = userObj?.get("id")?.jsonPrimitive?.content.orEmpty()
-        val email = userObj?.get("email")?.jsonPrimitive?.content ?: fallbackEmail
+    suspend fun signUpWithEmail(
+        rawUrl: String,
+        publishableKey: String,
+        displayName: String,
+        email: String,
+        password: String
+    ): Result<AuthSignUpResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            require(root.isNotBlank()) { "Supabase Project URL boş olamaz." }
+            val trimmedName = displayName.trim()
+            val trimmedEmail = email.trim()
+            val bodyJson = buildJsonObject {
+                put("email", trimmedEmail)
+                put("password", password)
+                put(
+                    "data",
+                    buildJsonObject {
+                        put("display_name", trimmedName)
+                    }
+                )
+            }.toString()
 
-        require(accessToken.isNotBlank() && userId.isNotBlank()) {
-            "Geçersiz Supabase oturum yanıtı."
+            val request = Request.Builder()
+                .url("$root/auth/v1/signup")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Kayıt başarısız (HTTP ${resp.code})"))
+                }
+                SupabaseAuthParser.parseSignUpResponse(rawBody, trimmedEmail)
+            }
         }
-        return SupabaseAuthSession(
-            accessToken = accessToken,
-            refreshToken = refreshToken,
-            expiresAtMillis = System.currentTimeMillis() + (expiresInSec * 1000L),
-            userId = userId,
-            email = email
-        )
+    }
+
+    suspend fun verifySignUpOtp(
+        rawUrl: String,
+        publishableKey: String,
+        email: String,
+        token: String
+    ): Result<SupabaseAuthSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val trimmedEmail = email.trim()
+            val cleanToken = token.trim().filter { it.isDigit() }
+            require(cleanToken.length == 6) { "6 haneli doğrulama kodunu eksiksiz gir." }
+
+            val bodyJson = buildJsonObject {
+                put("email", trimmedEmail)
+                put("token", cleanToken)
+                put("type", "signup")
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/verify")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Doğrulama kodu geçersiz (HTTP ${resp.code})"))
+                }
+                SupabaseAuthParser.parseSession(rawBody, trimmedEmail).toSyncSession()
+            }
+        }
+    }
+
+    suspend fun resendSignUpOtp(
+        rawUrl: String,
+        publishableKey: String,
+        email: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val bodyJson = buildJsonObject {
+                put("type", "signup")
+                put("email", email.trim())
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/resend")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Kod tekrar gönderilemedi (HTTP ${resp.code})"))
+                }
+            }
+        }
+    }
+
+    private fun ParsedAuthSession.toSyncSession(): SupabaseAuthSession = SupabaseAuthSession(
+        accessToken = accessToken,
+        refreshToken = refreshToken,
+        expiresAtMillis = expiresAtMillis,
+        userId = userId,
+        email = email
+    )
+
+    private fun parseAuthSession(rawBody: String, fallbackEmail: String): SupabaseAuthSession {
+        return SupabaseAuthParser.parseSession(rawBody, fallbackEmail).toSyncSession()
     }
 
     private fun extractErrorMessage(rawBody: String, fallback: String): String {

@@ -38,13 +38,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,8 +57,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -80,8 +82,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -91,6 +95,7 @@ import com.kisisel.maruzkalma.data.local.entity.TaskEntity
 import com.kisisel.maruzkalma.domain.mascot.AccelerometerMotionFilter
 import com.kisisel.maruzkalma.domain.model.LogStatus
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
 import com.kisisel.maruzkalma.ui.components.KokinaIcons
 import com.kisisel.maruzkalma.ui.components.KokinaMascot
 import com.kisisel.maruzkalma.ui.components.KokinaMood
@@ -169,6 +174,11 @@ fun HomeScreen(
     var isSystemRestricted by remember { mutableStateOf(isSystemMotionRestricted(context)) }
     val gravityTargetDegState = remember { mutableFloatStateOf(0f) }
     val shakeSignalState = remember { mutableIntStateOf(0) }
+    val mascotWakeSignalState = remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(pagerState.currentPage) {
+        mascotWakeSignalState.intValue += 1
+    }
 
     val effectiveGravityEnabled = state.mascotGravityEnabled && !isSystemRestricted
     val effectiveSnowEnabled = state.winterSnowEnabled && !isSystemRestricted
@@ -305,39 +315,60 @@ fun HomeScreen(
         Scaffold(
             containerColor = tactile.background,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Box(
-                            modifier = Modifier.padding(vertical = 2.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            KokinaMascot(
-                                mood = when {
-                                    frogCheer -> KokinaMood.PROUD
-                                    state.isOffDayMode -> KokinaMood.SLEEPY
-                                    else -> KokinaMood.CALM
+                // Unclipped özel üst bar: 52.dp maskot yerleşimini korur, kar parçacıklarının
+                // ve berenin üst/yan kenarlardan Material3 TopAppBar clipToBounds ile kesilmesini önler.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .graphicsLayer { clip = false }
+                        .background(tactile.background)
+                        .statusBarsPadding()
+                        .height(64.dp)
+                        .padding(start = 16.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(vertical = 2.dp)
+                            .graphicsLayer { clip = false },
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        KokinaMascot(
+                            mood = when {
+                                frogCheer -> KokinaMood.PROUD
+                                state.isOffDayMode -> KokinaMood.SLEEPY
+                                else -> KokinaMood.CALM
+                            },
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    frogCheer = true
+                                    mascotWakeSignalState.intValue += 1
                                 },
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) { frogCheer = true },
-                                eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
-                                swipeProgressProvider = swipeProgressProvider,
-                                pagePositionProvider = pagePositionProvider,
-                                isScrollingProvider = isScrollingProvider,
-                                activeTabIndex = pagerState.currentPage,
-                                gravityTargetDegProvider = {
-                                    if (effectiveGravityEnabled) gravityTargetDegState.floatValue else 0f
-                                },
-                                shakeSignalProvider = { shakeSignalState.intValue },
-                                snowEnabled = state.winterSnowEnabled,
-                                reduceMotion = isSystemRestricted
-                            )
-                        }
-                    },
-                    actions = {
+                            eyeOrbitDegreesProvider = { eyeOrbitAnim.value },
+                            swipeProgressProvider = swipeProgressProvider,
+                            pagePositionProvider = pagePositionProvider,
+                            isScrollingProvider = isScrollingProvider,
+                            activeTabIndex = pagerState.currentPage,
+                            gravityTargetDegProvider = {
+                                if (effectiveGravityEnabled) gravityTargetDegState.floatValue else 0f
+                            },
+                            shakeSignalProvider = { shakeSignalState.intValue },
+                            wakeSignalProvider = { mascotWakeSignalState.intValue },
+                            snowEnabled = state.winterSnowEnabled,
+                            reduceMotion = isSystemRestricted
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         val offDayShape = RoundedCornerShape(12.dp)
                         Box(
                             modifier = Modifier.clickable {
@@ -392,11 +423,8 @@ fun HomeScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = tactile.background
-                    )
-                )
+                    }
+                }
             },
             floatingActionButton = {
                 Box(
@@ -510,6 +538,7 @@ fun HomeScreen(
                                 state = state,
                                 pendingTasks = state.pendingOneTimeTasks,
                                 handledTasks = state.handledOneTimeTasks,
+                                sharedItems = state.sharedTasks,
                                 hiddenHeavyCount = state.hiddenHeavyOneTimeCount,
                                 showWeeklyFocus = state.weeklyFocusTask?.type == TaskType.ONE_TIME,
                                 showUpdateBadge = true,
@@ -517,7 +546,9 @@ fun HomeScreen(
                                 onStartClick = onStartTaskToOdak,
                                 onCompleteClick = viewModel::openDirectComplete,
                                 onSkipClick = viewModel::openSkipFlow,
-                                onEditClick = viewModel::openEditTaskEditor
+                                onEditClick = viewModel::openEditTaskEditor,
+                                onToggleSharedItem = viewModel::toggleSharedItemCompletion,
+                                onDeleteSharedItem = viewModel::deleteSharedItem
                             )
 
                             1 -> TaskListPage(
@@ -525,6 +556,7 @@ fun HomeScreen(
                                 state = state,
                                 pendingTasks = state.pendingRoutineTasks,
                                 handledTasks = state.handledRoutineTasks,
+                                sharedItems = state.sharedRoutines,
                                 hiddenHeavyCount = state.hiddenHeavyRoutineCount,
                                 showWeeklyFocus = state.weeklyFocusTask?.type == TaskType.DAILY_ROUTINE,
                                 showUpdateBadge = false,
@@ -532,7 +564,9 @@ fun HomeScreen(
                                 onStartClick = onStartTaskToOdak,
                                 onCompleteClick = viewModel::openDirectComplete,
                                 onSkipClick = viewModel::openSkipFlow,
-                                onEditClick = viewModel::openEditTaskEditor
+                                onEditClick = viewModel::openEditTaskEditor,
+                                onToggleSharedItem = viewModel::toggleSharedItemCompletion,
+                                onDeleteSharedItem = viewModel::deleteSharedItem
                             )
 
                             else -> OdakTabContent(
@@ -604,6 +638,8 @@ fun HomeScreen(
             graduationStatus = flow.graduationStatus,
             initialTrackingMode = flow.trackingMode,
             initialReminderConfig = flow.reminderConfig,
+            isSignedIn = state.isSignedIn,
+            acceptedFriends = state.acceptedFriends,
             onDismiss = viewModel::dismissEditor,
             onSave = { editingTaskId, title, type, resistanceScore, smallestFirstStep, isOffDayTask, isWeeklyFocus, trackingMode, reminderConfig ->
                 viewModel.saveTask(
@@ -617,6 +653,14 @@ fun HomeScreen(
                     isWeeklyFocus = isWeeklyFocus,
                     trackingMode = trackingMode,
                     reminderConfig = reminderConfig
+                )
+            },
+            onSaveShared = { title, type, partnerId, friendshipId ->
+                viewModel.createSharedItem(
+                    title = title,
+                    type = type,
+                    partnerId = partnerId,
+                    friendshipId = friendshipId
                 )
             },
             onArchive = viewModel::archiveTask
@@ -887,6 +931,7 @@ private fun TaskListPage(
     state: HomeUiState,
     pendingTasks: List<TaskEntity>,
     handledTasks: List<TodayHandledTask>,
+    sharedItems: List<ResolvedSharedItem>,
     hiddenHeavyCount: Int,
     showWeeklyFocus: Boolean,
     showUpdateBadge: Boolean,
@@ -894,11 +939,14 @@ private fun TaskListPage(
     onStartClick: (TaskEntity) -> Unit,
     onCompleteClick: (TaskEntity) -> Unit,
     onSkipClick: (TaskEntity) -> Unit,
-    onEditClick: (TaskEntity) -> Unit
+    onEditClick: (TaskEntity) -> Unit,
+    onToggleSharedItem: (ResolvedSharedItem) -> Unit,
+    onDeleteSharedItem: (String) -> Unit
 ) {
     val tactile = LocalTactileColors.current
     val semantic = LocalSemanticColors.current
     val context = LocalContext.current
+    var pendingDeleteShared by remember { mutableStateOf<ResolvedSharedItem?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -993,7 +1041,7 @@ private fun TaskListPage(
             }
         }
 
-        if (pendingTasks.isEmpty() && focusTask == null) {
+        if (pendingTasks.isEmpty() && focusTask == null && sharedItems.isEmpty()) {
             item(key = "empty_state_${tab.name}") {
                 EmptyBoardState(
                     eyeOrbitDegreesProvider = eyeOrbitDegreesProvider,
@@ -1002,19 +1050,35 @@ private fun TaskListPage(
                     hasHandledToday = handledTasks.isNotEmpty()
                 )
             }
-        } else if (pendingTasks.isNotEmpty()) {
-            items(
-                items = pendingTasks,
-                key = { "task_${it.id}" }
-            ) { task ->
-                TaskCard(
-                    task = task,
-                    onStartClick = { onStartClick(task) },
-                    onCompleteClick = { onCompleteClick(task) },
-                    onSkipClick = { onSkipClick(task) },
-                    onEditClick = { onEditClick(task) },
-                    modifier = Modifier.animateItem()
-                )
+        } else {
+            if (sharedItems.isNotEmpty()) {
+                items(
+                    items = sharedItems,
+                    key = { "shared_${it.item.id}" }
+                ) { shared ->
+                    SharedItemRow(
+                        item = shared,
+                        tab = tab,
+                        onToggleOwn = { onToggleSharedItem(shared) },
+                        onRequestDelete = { pendingDeleteShared = shared },
+                        modifier = Modifier.animateItem()
+                    )
+                }
+            }
+            if (pendingTasks.isNotEmpty()) {
+                items(
+                    items = pendingTasks,
+                    key = { "task_${it.id}" }
+                ) { task ->
+                    TaskCard(
+                        task = task,
+                        onStartClick = { onStartClick(task) },
+                        onCompleteClick = { onCompleteClick(task) },
+                        onSkipClick = { onSkipClick(task) },
+                        onEditClick = { onEditClick(task) },
+                        modifier = Modifier.animateItem()
+                    )
+                }
             }
         }
 
@@ -1035,6 +1099,140 @@ private fun TaskListPage(
                 HandledTaskRow(
                     item = item,
                     modifier = Modifier.animateItem()
+                )
+            }
+        }
+    }
+
+    pendingDeleteShared?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteShared = null },
+            title = { Text("Ortak öğeyi sil?") },
+            text = {
+                Text("\"${target.item.title}\" ortak listesinden kaldırılacak.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.item.id
+                        pendingDeleteShared = null
+                        onDeleteSharedItem(id)
+                    }
+                ) {
+                    Text("Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteShared = null }) {
+                    Text("Vazgeç")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SharedItemRow(
+    item: ResolvedSharedItem,
+    tab: HomeTab,
+    onToggleOwn: () -> Unit,
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactile = LocalTactileColors.current
+    val semantic = LocalSemanticColors.current
+    val view = LocalView.current
+
+    val accentFill = if (tab == HomeTab.ROUTINES) semantic.routinesFill else semantic.tasksFill
+    val accentEdge = if (tab == HomeTab.ROUTINES) semantic.routinesEdge else semantic.tasksEdge
+    val onAccent = if (tab == HomeTab.ROUTINES) semantic.onRoutines else semantic.onTasks
+    val checkShape = RoundedCornerShape(8.dp)
+
+    TactileCard(
+        onClick = onRequestDelete,
+        cornerRadius = 14.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Sol: Yalnızca kullanıcının kendi tiki
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(checkShape)
+                    .background(if (item.myCompleted) accentFill else tactile.surfaceVariant)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (item.myCompleted) accentEdge else tactile.cardBorder,
+                        shape = checkShape
+                    )
+                    .clickable {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onToggleOwn()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (item.myCompleted) {
+                    Icon(
+                        imageVector = KokinaIcons.Check,
+                        contentDescription = "Tamamlandı",
+                        tint = onAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // Orta: Başlık ve partner etiketi
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (item.myCompleted) tactile.onSurfaceVariant else tactile.onSurface,
+                    textDecoration = if (item.myCompleted) TextDecoration.LineThrough else TextDecoration.None
+                )
+                Text(
+                    text = "Ortak · ${item.partnerDisplayName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tactile.onSurfaceVariant
+                )
+            }
+
+            // Sağ: Minimal partner göstergesi (bekliyorsa soluk ince halka + baş harf; tamamsa mat zümrüt dolu rozet + baş harf)
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (item.partnerCompleted) semantic.routinesFill else tactile.cardBackground
+                    )
+                    .border(
+                        width = if (item.partnerCompleted) 1.dp else 1.5.dp,
+                        color = if (item.partnerCompleted) {
+                            semantic.routinesEdge
+                        } else {
+                            tactile.onSurfaceVariant.copy(alpha = 0.45f)
+                        },
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = item.partnerInitial,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (item.partnerCompleted) FontWeight.Bold else FontWeight.Medium,
+                    color = if (item.partnerCompleted) {
+                        semantic.onRoutines
+                    } else {
+                        tactile.onSurfaceVariant.copy(alpha = 0.72f)
+                    }
                 )
             }
         }

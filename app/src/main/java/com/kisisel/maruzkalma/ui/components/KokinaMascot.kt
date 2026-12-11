@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kisisel.maruzkalma.domain.mascot.PomPomPhysics
+import com.kisisel.maruzkalma.domain.mascot.WinterSnowPolicy
 import com.kisisel.maruzkalma.domain.mascot.edgeFadeAlpha
 import com.kisisel.maruzkalma.domain.mascot.WinterSnowEngine
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
@@ -79,6 +80,7 @@ fun KokinaMascot(
     activeTabIndex: Int = 0,
     gravityTargetDegProvider: () -> Float = { 0f },
     shakeSignalProvider: () -> Int = { 0 },
+    wakeSignalProvider: () -> Int = { 0 },
     snowEnabled: Boolean = false,
     reduceMotion: Boolean = false
 ) {
@@ -274,16 +276,20 @@ fun KokinaMascot(
 
     // Mikro kar döngüsü: ~27 FPS, hareketsizlikte sönüp 0 FPS uyku, hareketle anında uyanır.
     LaunchedEffect(isForeground, snowEnabled, reduceMotion) {
-        if (!isForeground || !snowEnabled || reduceMotion) {
+        if (!snowEnabled || reduceMotion) {
             snowEngine.reset()
             snowFrameTick.longValue += 1L
+            return@LaunchedEffect
+        }
+        if (!WinterSnowPolicy.shouldAnimateSnow(snowEnabled, isForeground, reduceMotion)) {
             return@LaunchedEffect
         }
 
         var lastTilt = gravityTargetDegProvider()
         var lastShake = shakeSignalProvider()
-        var lastActivity = snowActivitySignal.intValue
+        var lastActivity = snowActivitySignal.intValue + wakeSignalProvider()
         snowEngine.wake()
+        snowFrameTick.longValue += 1L
 
         while (isActive) {
             var lastFrameNanos = 0L
@@ -302,7 +308,7 @@ fun KokinaMascot(
                         lastTilt = tilt
                     }
                     val shake = shakeSignalProvider()
-                    val activity = snowActivitySignal.intValue
+                    val activity = snowActivitySignal.intValue + wakeSignalProvider()
                     if (shake != lastShake) {
                         lastShake = shake
                         val windDir = if (tilt >= 0f) 0.85f else -0.85f
@@ -312,13 +318,17 @@ fun KokinaMascot(
                         snowEngine.wake()
                     }
                     snowEngine.step(dt, tilt)
-                    snowFrameTick.longValue = frameNanos
+                    snowFrameTick.longValue += 1L
                 }
             }
             snowFrameTick.longValue += 1L
 
             snapshotFlow {
-                Triple(isScrollingProvider(), gravityTargetDegProvider(), shakeSignalProvider() + snowActivitySignal.intValue)
+                Triple(
+                    isScrollingProvider(),
+                    gravityTargetDegProvider(),
+                    shakeSignalProvider() + snowActivitySignal.intValue + wakeSignalProvider()
+                )
             }.first { (scrolling, tilt, sig) ->
                 scrolling || abs(tilt - lastTilt) >= 0.8f || sig != (lastShake + lastActivity)
             }
@@ -331,7 +341,7 @@ fun KokinaMascot(
             } else {
                 snowEngine.wake()
             }
-            lastActivity = snowActivitySignal.intValue
+            lastActivity = snowActivitySignal.intValue + wakeSignalProvider()
         }
     }
     val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
@@ -369,8 +379,9 @@ fun KokinaMascot(
     val rottenSpotColor = Color(0xFF4F2020)
     val inkBlack = Color(0xFF14181C)
     val eyeWhite = Color(0xFFFFFFFF)
-    val snowFlakeColor = if (isLightTheme) Color(0xFFA8BACB) else Color(0xFFF8FAFC)
+    val snowFlakeColor = if (isLightTheme) Color(0xFF6B849E) else Color(0xFFF8FAFC)
     val snowAccumWhite = Color(0xFFFFFFFF)
+    val snowAccumLightEdge = Color(0xFFCBD5E1)
     val beanieRed = Color(0xFFE11D2E)
     val beanieShadowRed = Color(0xFFB91C1C)
     val plushOffWhite = Color(0xFFF6F4EF)
@@ -386,9 +397,8 @@ fun KokinaMascot(
         val bodyTiltDeg = bodyTiltState.floatValue
         val leafSwingDeg = (leafSwingState.floatValue + gravityLeafState.floatValue).coerceIn(-38f, 38f)
         val eyeSwipeUnits = eyeSwipeState.floatValue
-        @Suppress("UNUSED_VARIABLE")
-        val frameTick = snowFrameTick.longValue
-        val snowAcc = if (snowEnabled && !reduceMotion) snowEngine.snowAccumulation else 0f
+        val snowDrawActive = snowFrameTick.longValue >= 0L && snowEnabled && !reduceMotion
+        val snowAcc = if (snowDrawActive) snowEngine.snowAccumulation else 0f
         val blink = if (canBlink) blinkAnim.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
 
@@ -483,6 +493,12 @@ fun KokinaMascot(
                 if (leafSnowThick > 0f) {
                     drawPath(path = leftLeafSnowPath, color = leafSnowColor)
                     drawPath(path = rightLeafSnowPath, color = leafSnowColor)
+                    if (isLightTheme) {
+                        val leafSnowStroke = Stroke(width = 0.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val edgeColor = snowAccumLightEdge.copy(alpha = (0.45f + 0.55f * snowAcc).coerceIn(0f, 1f))
+                        drawPath(path = leftLeafSnowPath, color = edgeColor, style = leafSnowStroke)
+                        drawPath(path = rightLeafSnowPath, color = edgeColor, style = leafSnowStroke)
+                    }
                 }
             }
         }
@@ -726,6 +742,13 @@ fun KokinaMascot(
                                 path = beanieSnowPath,
                                 color = snowAccumWhite.copy(alpha = (0.35f + 0.65f * snowAcc).coerceIn(0f, 1f))
                             )
+                            if (isLightTheme) {
+                                drawPath(
+                                    path = beanieSnowPath,
+                                    color = snowAccumLightEdge.copy(alpha = (0.45f + 0.55f * snowAcc).coerceIn(0f, 1f)),
+                                    style = Stroke(width = 0.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
                         }
 
                         beanieCuffPath.reset()
@@ -749,7 +772,7 @@ fun KokinaMascot(
             }
         }
 
-        if (snowEnabled && !reduceMotion && snowEngine.globalAlpha > 0.005f) {
+        if (snowDrawActive && snowEngine.globalAlpha > 0.005f) {
             val fieldSize = minOf(w, h) * 1.75f
             val fieldLeft = (w - fieldSize) * 0.5f
             val fieldTop = (h - fieldSize) * 0.5f

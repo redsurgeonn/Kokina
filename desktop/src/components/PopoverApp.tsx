@@ -36,6 +36,7 @@ import {
   SKIP_REASON_LABELS,
   evaluateHabitStatus,
   isNewerVersion,
+  isWinterMonth,
   playSoftBell,
   scoreForLog,
   todayDateKey,
@@ -101,6 +102,7 @@ export const PopoverApp: React.FC = () => {
   const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([null, null, null]);
   const fabRef = useRef<HTMLButtonElement | null>(null);
   const mascotSwipeRef = useRef<number>(0);
+  const mascotWakeRef = useRef<(() => void) | null>(null);
   const pagerStateRef = useRef<{
     phase: "idle" | "dragging" | "snapping" | "cooldown";
     currentPos: number;
@@ -128,6 +130,7 @@ export const PopoverApp: React.FC = () => {
   });
 
   const [spinTrigger, setSpinTrigger] = useState(0);
+  const [snowShedTrigger, setSnowShedTrigger] = useState(0);
   const [cheer, setCheer] = useState(false);
 
   const [island, setIsland] = useState<{ text: string; mood: KokinaMood; border: string; showOffDay?: boolean } | null>(null);
@@ -421,7 +424,8 @@ export const PopoverApp: React.FC = () => {
 
   const updateTag = state?.updateCache?.latestReleaseTag ?? "";
   const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
-  const hasUpdate = isNewerVersion(updateTag, "1.2.0") && Boolean(updateUrl);
+  const hasUpdate = isNewerVersion(updateTag, "1.3.0") && Boolean(updateUrl);
+  const winterSnowEnabled = state?.winterSnowEnabled ?? isWinterMonth();
 
   const themePalette = useMemo(
     () => ({
@@ -505,6 +509,7 @@ export const PopoverApp: React.FC = () => {
 
       const relSwipe = clampedPos - pagerStateRef.current.targetTab;
       mascotSwipeRef.current = Math.max(-1, Math.min(1, relSwipe));
+      mascotWakeRef.current?.();
     },
     [themePalette]
   );
@@ -730,11 +735,15 @@ export const PopoverApp: React.FC = () => {
           size={48}
           spinTrigger={spinTrigger}
           swipeRef={mascotSwipeRef}
+          swipeWakeRef={mascotWakeRef}
           activeTabIndex={screen === "HOME" ? activeTabIdx : 0}
           paused={!popoverVisible}
+          snowEnabled={winterSnowEnabled}
+          shedTrigger={snowShedTrigger}
           onClick={() => {
             setCheer(true);
             setSpinTrigger((n) => n + 1);
+            setSnowShedTrigger((n) => n + 1);
             setTimeout(() => setCheer(false), 1200);
           }}
         />
@@ -1033,6 +1042,20 @@ export const PopoverApp: React.FC = () => {
                 onClick={() => invoke<DesktopLocalState>("set_theme_mode", { mode: "LIGHT" }).then(setState)}
               >
                 Aydınlık
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: 4 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 12.5 }}>Kış Karı Efekti</div>
+                <div style={{ fontSize: 11, color: "var(--on-muted)" }}>Aralık–Şubat arası varsayılan açık</div>
+              </div>
+              <button
+                className={`tactile-btn ${winterSnowEnabled ? "amber" : ""}`}
+                onClick={() =>
+                  invoke<DesktopLocalState>("set_winter_snow_enabled", { enabled: !winterSnowEnabled }).then(setState)
+                }
+              >
+                {winterSnowEnabled ? "Açık" : "Kapalı"}
               </button>
             </div>
           </div>

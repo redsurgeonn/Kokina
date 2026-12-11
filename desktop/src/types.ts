@@ -144,11 +144,16 @@ export interface DesktopLocalState {
   updateCache: UpdateCacheState;
   activeFocusSession?: ActiveFocusSession | null;
   popoverPinned: boolean;
+  winterSnowEnabled?: boolean | null;
   widgetTasks: WidgetWindowConfig;
   widgetRoutines: WidgetWindowConfig;
 }
 
-export function isNewerVersion(candidateTag: string, currentVersion = "1.2.0"): boolean {
+export function isWinterMonth(month1Based = new Date().getMonth() + 1): boolean {
+  return month1Based === 12 || month1Based === 1 || month1Based === 2;
+}
+
+export function isNewerVersion(candidateTag: string, currentVersion = "1.3.0"): boolean {
   const parse = (v: string) =>
     v
       .trim()

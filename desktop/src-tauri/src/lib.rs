@@ -1,6 +1,8 @@
 pub mod domain;
 pub mod eco_qos;
 pub mod models;
+pub mod native_widgets;
+pub mod popover_lifecycle;
 pub mod supabase;
 pub mod supabase_config;
 pub mod sync;
@@ -18,6 +20,10 @@ use crate::models::{
     SkipReason, SupabaseConfig, SupabaseSyncEnvelope, TaskDto, TaskLogDto, TaskType, ThemeMode,
     WidgetLayerMode,
 };
+use crate::native_widgets::{NativeWidgetAction, NativeWidgetKind, NativeWidgetManager};
+use crate::popover_lifecycle::{
+    PopoverIdleTracker, POPOVER_IDLE_DESTROY_MS, POPOVER_IDLE_DESTROY_SECS,
+};
 use crate::supabase::{normalize_supabase_root_url, to_realtime_ws_url, SupabaseRestClient};
 use crate::sync::{FetchOutcome, GitHubGistClient};
 use crate::updater::check_github_release;
@@ -28,11 +34,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -47,6 +54,9 @@ pub struct AppRuntime {
     pub push_notify: Arc<Notify>,
     pub realtime_wake: Arc<Notify>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub native_widgets: Arc<Mutex<Option<NativeWidgetManager>>>,
+    pub popover_idle: Arc<Mutex<PopoverIdleTracker>>,
+    pub is_quitting: Arc<AtomicBool>,
 }
 
 impl AppRuntime {
@@ -59,12 +69,21 @@ impl AppRuntime {
         }
     }
 
+    fn refresh_native_widgets(&self, snapshot: &DesktopLocalState) {
+        if let Ok(guard) = self.native_widgets.lock() {
+            if let Some(ref mgr) = *guard {
+                mgr.update(snapshot);
+            }
+        }
+    }
+
     fn persist_and_broadcast(&self, app: &AppHandle, trigger_push: bool) -> DesktopLocalState {
         let snapshot = {
             let guard = self.state.lock().unwrap();
             guard.clone()
         };
         self.save_to_disk(&snapshot);
+        self.refresh_native_widgets(&snapshot);
         let _ = app.emit("kokina-state-updated", &snapshot);
         if trigger_push
             && (snapshot.supabase_config.is_authenticated()
@@ -98,24 +117,108 @@ fn next_id_from_logs(logs: &[TaskLogDto]) -> i64 {
     logs.iter().map(|l| l.id).max().unwrap_or(0) + 1
 }
 
+fn schedule_popover_idle_destroy(app: &AppHandle) {
+    let runtime = app.state::<AppRuntime>();
+    let pinned = runtime.state.lock().unwrap().popover_pinned;
+    let maybe_gen = runtime
+        .popover_idle
+        .lock()
+        .unwrap()
+        .on_hidden(now_millis(), pinned);
+
+    if let Some(expected_gen) = maybe_gen {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(POPOVER_IDLE_DESTROY_SECS)).await;
+            let rt = app_clone.state::<AppRuntime>();
+            let pinned_now = rt.state.lock().unwrap().popover_pinned;
+            let is_vis = app_clone
+                .get_webview_window("main-popover")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            let should_destroy = rt.popover_idle.lock().unwrap().should_destroy(
+                expected_gen,
+                now_millis(),
+                pinned_now,
+                is_vis,
+                POPOVER_IDLE_DESTROY_MS,
+            );
+            if should_destroy {
+                if let Some(win) = app_clone.get_webview_window("main-popover") {
+                    let _ = win.destroy();
+                }
+            }
+        });
+    }
+}
+
+fn ensure_popover_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("main-popover") {
+        return Some(existing);
+    }
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        "main-popover",
+        WebviewUrl::App("index.html?view=popover".into()),
+    )
+    .title("Kokina")
+    .inner_size(380.0, 640.0)
+    .resizable(false)
+    .decorations(false)
+    .skip_taskbar(true)
+    .visible(false)
+    .always_on_top(true)
+    .transparent(true)
+    .shadow(false)
+    .build()
+    .ok()?;
+
+    win_widget::disable_dwm_rounding_and_border(&win);
+
+    let h = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            let pinned = h.state::<AppRuntime>().state.lock().unwrap().popover_pinned;
+            if !pinned {
+                let _ = h.emit("kokina-popover-hiding", ());
+                let _ = h.emit("kokina-popover-visibility", false);
+                if let Some(w) = h.get_webview_window("main-popover") {
+                    let _ = w.hide();
+                }
+                schedule_popover_idle_destroy(&h);
+            }
+        }
+    });
+
+    Some(win)
+}
+
 fn toggle_popover(app: &AppHandle, force_show: bool) {
-    if let Some(win) = app.get_webview_window("main-popover") {
-        let is_vis = win.is_visible().unwrap_or(false);
-        if is_vis && !force_show {
+    let existing = app.get_webview_window("main-popover");
+    let is_vis = existing
+        .as_ref()
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+
+    if is_vis && !force_show {
+        if let Some(win) = existing {
             let _ = app.emit("kokina-popover-hiding", ());
             let _ = app.emit("kokina-popover-visibility", false);
             let _ = win.hide();
-        } else {
-            win_widget::position_popover_near_tray(&win, 380, 640);
-            let _ = win.show();
-            let _ = win.set_focus();
-            let _ = app.emit("kokina-popover-visibility", true);
-            // Popover açıldığında son kontrolden 30+ dk geçtiyse ETag ile kontrol et
-            let app_clone = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = run_update_check_internal(&app_clone, false).await;
-            });
+            schedule_popover_idle_destroy(app);
         }
+    } else if let Some(win) = ensure_popover_window(app) {
+        app.state::<AppRuntime>().popover_idle.lock().unwrap().on_shown();
+        win_widget::position_popover_near_tray(&win, 380, 640);
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit("kokina-popover-visibility", true);
+        // Popover açıldığında son kontrolden 30+ dk geçtiyse ETag ile kontrol et
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = run_update_check_internal(&app_clone, false).await;
+        });
     }
 }
 
@@ -316,7 +419,7 @@ async fn apply_realtime_remote_envelope(
 
 fn apply_widget_visibility(app: &AppHandle, label: &str, visible: bool) {
     let runtime = app.state::<AppRuntime>();
-    let cfg = {
+    {
         let mut guard = runtime.state.lock().unwrap();
         let w = if label == "widget-tasks" {
             &mut guard.widget_tasks
@@ -324,21 +427,8 @@ fn apply_widget_visibility(app: &AppHandle, label: &str, visible: bool) {
             &mut guard.widget_routines
         };
         w.visible = visible;
-        w.clone()
-    };
-    runtime.persist_and_broadcast(app, false);
-
-    if let Some(win) = app.get_webview_window(label) {
-        if cfg.visible {
-            if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
-                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-            }
-            let _ = win.show();
-            win_widget::apply_widget_window_style(&win, cfg.layer_mode);
-        } else {
-            let _ = win.hide();
-        }
     }
+    runtime.persist_and_broadcast(app, false);
 }
 
 async fn perform_sync_now(
@@ -771,16 +861,15 @@ fn quick_complete_graduated(
     })
 }
 
-#[tauri::command]
-fn toggle_widget_task(
-    app: AppHandle,
-    runtime: State<'_, AppRuntime>,
+fn toggle_widget_task_internal(
+    app: &AppHandle,
+    runtime: &AppRuntime,
     task_id: i64,
 ) -> Result<DesktopLocalState, String> {
     let now = now_millis();
     let date_key = today_date_key();
 
-    {
+    let use_supabase = {
         let mut s = runtime.state.lock().unwrap();
         let task = s
             .payload
@@ -812,6 +901,9 @@ fn toggle_widget_task(
             s.payload
                 .item_updated_at_millis
                 .insert(log_meta_key(task_id, &date_key), now);
+            s.payload
+                .item_updated_at_millis
+                .insert(eval_meta_key(task_id, &date_key), now);
         } else {
             let pre = task.resistance_score.clamp(1, 10);
             let mut should_enqueue = true;
@@ -878,9 +970,27 @@ fn toggle_widget_task(
                 });
             }
         }
-    }
+        s.supabase_config.is_authenticated()
+    };
 
-    Ok(runtime.persist_and_broadcast(&app, true))
+    let state = runtime.persist_and_broadcast(app, !use_supabase);
+    if use_supabase {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let rt = app_clone.state::<AppRuntime>();
+            let _ = perform_supabase_sync(&app_clone, &rt, true).await;
+        });
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+fn toggle_widget_task(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    task_id: i64,
+) -> Result<DesktopLocalState, String> {
+    toggle_widget_task_internal(&app, &runtime, task_id)
 }
 
 #[tauri::command]
@@ -1225,6 +1335,52 @@ fn set_popover_pinned(
         let mut s = runtime.state.lock().unwrap();
         s.popover_pinned = pinned;
     }
+    let is_vis = app
+        .get_webview_window("main-popover")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let maybe_gen = runtime
+        .popover_idle
+        .lock()
+        .unwrap()
+        .on_pin_changed(pinned, is_vis, now_millis());
+    if let Some(expected_gen) = maybe_gen {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(POPOVER_IDLE_DESTROY_SECS)).await;
+            let rt = app_clone.state::<AppRuntime>();
+            let pinned_now = rt.state.lock().unwrap().popover_pinned;
+            let vis_now = app_clone
+                .get_webview_window("main-popover")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            let should_destroy = rt.popover_idle.lock().unwrap().should_destroy(
+                expected_gen,
+                now_millis(),
+                pinned_now,
+                vis_now,
+                POPOVER_IDLE_DESTROY_MS,
+            );
+            if should_destroy {
+                if let Some(win) = app_clone.get_webview_window("main-popover") {
+                    let _ = win.destroy();
+                }
+            }
+        });
+    }
+    runtime.persist_and_broadcast(&app, false)
+}
+
+#[tauri::command]
+fn set_winter_snow_enabled(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    enabled: bool,
+) -> DesktopLocalState {
+    {
+        let mut s = runtime.state.lock().unwrap();
+        s.winter_snow_enabled = Some(enabled);
+    }
     runtime.persist_and_broadcast(&app, false)
 }
 
@@ -1237,7 +1393,7 @@ fn set_widget_options(
     layer_mode: Option<WidgetLayerMode>,
     visible: Option<bool>,
 ) -> DesktopLocalState {
-    let updated_cfg = {
+    {
         let mut s = runtime.state.lock().unwrap();
         let w = if label == "widget-tasks" {
             &mut s.widget_tasks
@@ -1252,16 +1408,6 @@ fn set_widget_options(
         }
         if let Some(v) = visible {
             w.visible = v;
-        }
-        w.clone()
-    };
-
-    if let Some(win) = app.get_webview_window(&label) {
-        if updated_cfg.visible {
-            let _ = win.show();
-            win_widget::apply_widget_window_style(&win, updated_cfg.layer_mode);
-        } else {
-            let _ = win.hide();
         }
     }
 
@@ -1776,6 +1922,7 @@ pub fn run() {
     let mut initial = load_state_from_disk(&state_path);
     execute_day_rollover(&mut initial, &today_date_key(), now_millis());
 
+    let initial_snapshot = initial.clone();
     let runtime = AppRuntime {
         state: Arc::new(Mutex::new(initial)),
         state_path,
@@ -1784,9 +1931,12 @@ pub fn run() {
         push_notify: Arc::new(Notify::new()),
         realtime_wake: Arc::new(Notify::new()),
         sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+        native_widgets: Arc::new(Mutex::new(None)),
+        popover_idle: Arc::new(Mutex::new(PopoverIdleTracker::new())),
+        is_quitting: Arc::new(AtomicBool::new(false)),
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(runtime)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             toggle_popover(app, true);
@@ -1798,7 +1948,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
 
             // Sistem tepsisi menüsü
@@ -1886,71 +2036,83 @@ pub fn run() {
                         }
                     }
                     "tray_quit" => {
+                        app.state::<AppRuntime>()
+                            .is_quitting
+                            .store(true, Ordering::SeqCst);
+                        if let Ok(guard) = app.state::<AppRuntime>().native_widgets.lock() {
+                            if let Some(ref mgr) = *guard {
+                                mgr.shutdown();
+                            }
+                        }
                         app.exit(0);
                     }
                     _ => {}
                 })
                 .build(app)?;
 
-            // Popover odak kaybında otomatik gizle (iğneli değilse) + DWM çerçeve/köşe kırpmayı kapat
-            if let Some(popover) = app.get_webview_window("main-popover") {
-                win_widget::disable_dwm_rounding_and_border(&popover);
-                let h = handle.clone();
-                popover.on_window_event(move |event| {
-                    if let WindowEvent::Focused(false) = event {
-                        let pinned = h.state::<AppRuntime>().state.lock().unwrap().popover_pinned;
-                        if !pinned {
-                            let _ = h.emit("kokina-popover-hiding", ());
-                            let _ = h.emit("kokina-popover-visibility", false);
-                            if let Some(w) = h.get_webview_window("main-popover") {
-                                let _ = w.hide();
-                            }
+            // Saf Rust Win32 + Direct2D native widget'ları başlat (açılışta zero WebView2!)
+            let action_app = handle.clone();
+            let widget_mgr = NativeWidgetManager::start(
+                &initial_snapshot,
+                Arc::new(move |action| {
+                    let app_h = action_app.clone();
+                    match action {
+                        NativeWidgetAction::OpenPopover => {
+                            let app_inner = app_h.clone();
+                            let _ = app_h.run_on_main_thread(move || {
+                                toggle_popover(&app_inner, true);
+                            });
                         }
-                    }
-                });
-            }
-
-            // 2 masaüstü widget'ının konum ve görünürlüğünü geri yükle + sürüklemede konum kaydet
-            for label in ["widget-tasks", "widget-routines"] {
-                let cfg = {
-                    let rt = app.state::<AppRuntime>();
-                    let s = rt.state.lock().unwrap();
-                    if label == "widget-tasks" {
-                        s.widget_tasks.clone()
-                    } else {
-                        s.widget_routines.clone()
-                    }
-                };
-                if let Some(win) = app.get_webview_window(label) {
-                    if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
-                        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-                    }
-                    win_widget::apply_widget_window_style(&win, cfg.layer_mode);
-                    if cfg.visible {
-                        let _ = win.show();
-                    }
-
-                    let h = handle.clone();
-                    let lbl = label.to_string();
-                    win.on_window_event(move |event| {
-                        if let WindowEvent::Moved(pos) = event {
-                            let rt = h.state::<AppRuntime>();
+                        NativeWidgetAction::ToggleTask(task_id) => {
+                            let rt = app_h.state::<AppRuntime>();
+                            let _ = toggle_widget_task_internal(&app_h, &rt, task_id);
+                        }
+                        NativeWidgetAction::ToggleLock(kind) => {
+                            let rt = app_h.state::<AppRuntime>();
                             {
                                 let mut s = rt.state.lock().unwrap();
-                                let w = if lbl == "widget-tasks" {
-                                    &mut s.widget_tasks
-                                } else {
-                                    &mut s.widget_routines
+                                let w = match kind {
+                                    NativeWidgetKind::Tasks => &mut s.widget_tasks,
+                                    NativeWidgetKind::Routines => &mut s.widget_routines,
                                 };
-                                w.x = Some(pos.x);
-                                w.y = Some(pos.y);
+                                w.locked = !w.locked;
                             }
-                            let snapshot = rt.state.lock().unwrap().clone();
-                            rt.save_to_disk(&snapshot);
+                            rt.persist_and_broadcast(&app_h, false);
                         }
-                    });
-                }
-            }
+                        NativeWidgetAction::ToggleLayer(kind) => {
+                            let rt = app_h.state::<AppRuntime>();
+                            {
+                                let mut s = rt.state.lock().unwrap();
+                                let w = match kind {
+                                    NativeWidgetKind::Tasks => &mut s.widget_tasks,
+                                    NativeWidgetKind::Routines => &mut s.widget_routines,
+                                };
+                                w.layer_mode = match w.layer_mode {
+                                    WidgetLayerMode::DesktopPinned => WidgetLayerMode::AlwaysOnTop,
+                                    WidgetLayerMode::AlwaysOnTop => WidgetLayerMode::DesktopPinned,
+                                };
+                            }
+                            rt.persist_and_broadcast(&app_h, false);
+                        }
+                        NativeWidgetAction::SavePosition(kind, x, y) => {
+                            let rt = app_h.state::<AppRuntime>();
+                            let snapshot = {
+                                let mut s = rt.state.lock().unwrap();
+                                let w = match kind {
+                                    NativeWidgetKind::Tasks => &mut s.widget_tasks,
+                                    NativeWidgetKind::Routines => &mut s.widget_routines,
+                                };
+                                w.x = Some(x);
+                                w.y = Some(y);
+                                s.clone()
+                            };
+                            rt.save_to_disk(&snapshot);
+                            rt.refresh_native_widgets(&snapshot);
+                        }
+                    }
+                }),
+            );
+            *app.state::<AppRuntime>().native_widgets.lock().unwrap() = Some(widget_mgr);
 
             spawn_background_loops(handle);
             Ok(())
@@ -1973,6 +2135,7 @@ pub fn run() {
             advance_focus_phase,
             stop_focus_session,
             set_popover_pinned,
+            set_winter_snow_enabled,
             set_widget_options,
             open_popover_from_widget,
             connect_supabase_and_sync,
@@ -1985,6 +2148,18 @@ pub fn run() {
             import_backup_json,
             read_audio_file_base64,
         ])
-        .run(tauri::generate_context!())
-        .expect("Kokina Windows çalıştırılırken hata oluştu");
+        .build(tauri::generate_context!())
+        .expect("Kokina Windows derlenirken hata oluştu");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !app_handle
+                .state::<AppRuntime>()
+                .is_quitting
+                .load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+            }
+        }
+    });
 }

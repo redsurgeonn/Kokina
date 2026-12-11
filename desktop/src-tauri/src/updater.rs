@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 pub const LATEST_RELEASE_URL: &str = "https://github.com/redsurgeonn/Kokina/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "1.2.0";
-pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.2";
+pub const CURRENT_APP_VERSION: &str = "1.3.0";
+pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.3";
 const GITHUB_HOST: &str = "https://github.com";
 const RELEASES_TAG_SEGMENT: &str = "/releases/tag/";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;
@@ -196,7 +196,8 @@ mod tests {
         assert!(!is_newer_version("v0.8.9", "0.9"));
         assert_eq!(compare_versions("v0.9.0", "0.9"), Ordering::Equal);
         assert_eq!(compare_versions("v1.2", "1.2.0"), Ordering::Equal);
-        assert!(is_newer_version("v1.3", "1.2.0"));
+        assert_eq!(compare_versions("v1.3", "1.3.0"), Ordering::Equal);
+        assert!(is_newer_version("v1.4", "1.3.0"));
     }
 
     #[test]

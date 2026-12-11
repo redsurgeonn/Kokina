@@ -305,7 +305,7 @@ fn default_schema_version() -> i32 {
     1
 }
 fn default_app_version() -> String {
-    "1.2.0".to_string()
+    "1.3.0".to_string()
 }
 
 impl Default for KokinaSyncPayload {
@@ -313,7 +313,7 @@ impl Default for KokinaSyncPayload {
         Self {
             schema_version: 1,
             exported_at_epoch_ms: 0,
-            app_version_name: "1.2.0".to_string(),
+            app_version_name: "1.3.0".to_string(),
             tasks: Vec::new(),
             task_logs: Vec::new(),
             preferences: KokinaSyncPreferencesDto::default(),
@@ -457,6 +457,8 @@ pub struct DesktopLocalState {
     #[serde(default)]
     pub popover_pinned: bool,
     #[serde(default)]
+    pub winter_snow_enabled: Option<bool>,
+    #[serde(default)]
     pub widget_tasks: WidgetWindowConfig,
     #[serde(default)]
     pub widget_routines: WidgetWindowConfig,
@@ -476,6 +478,7 @@ impl Default for DesktopLocalState {
             update_cache: UpdateCacheState::default(),
             active_focus_session: None,
             popover_pinned: false,
+            winter_snow_enabled: None,
             widget_tasks: WidgetWindowConfig::default(),
             widget_routines: WidgetWindowConfig::default(),
             sent_reminder_keys: HashMap::new(),

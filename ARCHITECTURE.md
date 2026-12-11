@@ -7,23 +7,27 @@
   - R8 / ProGuard (`app/proguard-rules.pro`): Kotlinx Serialization ve Room `-keep` kuralları korunur.
   - Güncelleme kontrolü: `redsurgeonn/Kokina` GitHub Releases (`GitHubUpdateChecker`, rate-limit fallback `HEAD`).
   - Senkronizasyon: Gömülü `SupabaseConstants` üzerinden REST + ön plan WebSocket (`KokinaSyncMerger` ile çapraz cihaz çıkış puanı senkronu).
-- **Windows (`desktop/`)**: Ayrı hibrit saf Rust minimal dinamik widget mimarisi (~15–25 MB RAM); Android değişikliklerinden bağımsızdır.
+- **Windows (`desktop/`) — v1.3.0 Hibrit Mimari (~15–25 MB Boşta RAM)**:
+  - **Saf Rust Win32 + Direct2D/DirectWrite Native Widget'lar (`src-tauri/src/native_widgets/`)**:
+    - `widget-tasks` (`Görevler`) ve `widget-routines` (`Rutinler`) WebView2 yerine tek bir adanmış Win32 UI thread üzerinde `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + Direct2D (`ID2D1DCRenderTarget`, `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE`) ile çizilir; Per-Monitor DPI uyumludur ve DWM zorunlu 8px köşe kırpması/çerçevesi kapatılmıştır.
+    - Minimal & soft tasarım: yalnızca `Görevler` / `Rutinler` başlığı + `6px` soluk semantik nokta, `1px` nötr ince çerçeve, `12px` köşe yuvarlama, kutucuksuz hayalet kilit/katman vektör ikonları, `15px` ince kenarlıklı onay kutusu.
+    - Dinamik otomatik yükseklik (`native_widgets/layout.rs`): görev sayısına göre üst köşe sabit kalarak aşağı doğru büyür/küçülür (`minHeight = 84px`, `maxHeight = min(480px, çalışma_alanı * 0.65)`), aşarsa fare tekerleğiyle dikey kaydırma açılır.
+    - Tekil durum deposu (`AppRuntime`): satır tıklandığında yerel state + `updated_at` UTC damgası güncellenir, anında Supabase'e push edilir ve açıksa `main-popover` event ile senkronize edilir.
+  - **İsteğe Bağlı (Lazy) `main-popover` Yaşam Döngüsü (`src-tauri/src/popover_lifecycle.rs`)**:
+    - Açılışta yalnızca Rust arka planı (`EcoQoS`, sistem tepsisi, Supabase Realtime/sync, odak zamanlayıcısı, bildirimler) ve 2 saf Rust native widget başlar; `main-popover` WebView2 penceresi oluşturulmaz.
+    - Sistem tepsisine veya widget'a tıklandığında `main-popover` dinamik oluşturulur; gizlendikten **30 saniye** sonra (sabitlenmemişse) `win.destroy()` ile WebView2 belleği Windows'a iade edilir.
+  - **Güncelleme & Senkron Sözleşmesi**:
+    - `EcoQoS` (`eco_qos.rs`), gömülü Supabase sözleşmesi (`updated_at` ISO-8601 `text`, Realtime WS, çapraz cihaz çıkış puanı senkronu), `302 Location` tabanlı `redsurgeonn/Kokina` güncelleme kontrolü (`User-Agent: Kokina-Desktop/1.3`) korunur.
 
 ## 2. Tasarım Dili
 - Mat 3D düz renkler (`TactileCard`, `TactileButton`, `DailyEnergyBar`, `KokinaMascot`).
 - Blur, gradient, glow ve sistem emojisi kullanılmaz; tüm ikonlar `KokinaIcons` vektör setindendir.
-- Üst bar: sol tarafta `52.dp` `KokinaMascot`, sağ tarafta `Off-Day` kapsülü ve Ayarlar ikonu; sekmelerin üstünde tıklanabilir `DailyEnergyBar`; Odak sekmesinde `5/25/45/60/90 dk` hazır presetler.
+- Üst bar: sol tarafta `52.dp` (`48px` masaüstü) `KokinaMascot`, sağ tarafta `Off-Day` kapsülü ve Ayarlar ikonu; sekmelerin üstünde tıklanabilir `DailyEnergyBar`; Odak sekmesinde `5/25/45/60/90 dk` hazır presetler.
 
-## 3. v1.3 Maskot Fiziği & LTPO / Pil Koruma Mimarisi
-- **Tek Sensör (`TYPE_ACCELEROMETER`, `SENSOR_DELAY_UI`)**:
-  - `HomeScreen` içinde `ON_RESUME` → `ON_PAUSE` aralığında kayıtlıdır; arka planda 0 pil tüketir.
-  - `AccelerometerMotionFilter` (`domain/mascot/MascotMotionEngine.kt`):
-    - **Low-pass**: Yerçekimi vektöründen yatay eğim açısı (`±28°` sınırlı, `0.5°` ölü bölge).
-    - **High-pass**: Doğrusal ivme sıçramasından sallama algılama (`450 ms` cooldown).
-- **Sıfır Recomposition & 0 FPS Boşta Uyku**:
-  - Eğim hedefi, `snowDepth` ve parçacık koordinatları Composition'da değil yalnızca `KokinaMascot` içindeki `Canvas` DrawScope ve `snapshotFlow` içinde okunur.
-  - Yay hedefe oturduğunda veya kar birikimi `SETTLED` durumuna geçtiğinde `withFrameNanos` döngüsü tamamen sonlanır.
-- **"Yağ–Birik–Dur" Kış Karı (`domain/mascot/WinterSnowEngine.kt`)**:
-  - 16 elemanlı sabit `FloatArray` havuzu ve `remember { Path() }` + `.reset()` ile kare başına 0 GC.
-  - Ayarlar → Görünüm altında **"Maskot Hareketi (Yerçekimi)"** ve **"Kış Karı Efekti"** (Aralık–Şubat varsayılan açık) anahtarları bulunur.
-  - `SystemMotionPolicy.isSystemMotionRestricted` ile Pil Tasarrufu veya `ANIMATOR_DURATION_SCALE == 0f` durumunda sensör ve kar parçacıkları otomatik kapatılır.
+## 3. v1.3 Maskot Fiziği & "Yağ–Birik–Dur" Kış Karı
+- **Android Tek Sensör (`TYPE_ACCELEROMETER`, `SENSOR_DELAY_UI`)**:
+  - `HomeScreen` içinde `ON_RESUME` → `ON_PAUSE` aralığında kayıtlıdır; low-pass (`±28°` eğim, `0.5°` ölü bölge) ve high-pass (`450 ms` cooldown sallama) filtreleri (`AccelerometerMotionFilter`) ile çalışır.
+  - Sistem Pil Tasarrufu veya `ANIMATOR_DURATION_SCALE == 0f` durumunda sensör ve kar parçacıkları otomatik kapatılır.
+- **0 FPS Boşta Uyku & Sıfır Recomposition / Re-render**:
+  - Android: `Canvas` DrawScope + `remember { Path() }` + 16 parçacıklık `FloatArray` havuzu (`WinterSnowEngine`).
+  - Windows `main-popover`: `KokinaMascot.tsx` içinde `Float32Array(16)` havuzu + yalnızca aktif animasyon/yağış/dökülme sırasında çalışan `rAF` döngüsü (gizliyken ve birikim tamamlanınca 0 FPS); Ayarlar → Tema altında **"Kış Karı Efekti"** (Aralık–Şubat varsayılan açık) anahtarı bulunur.

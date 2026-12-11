@@ -135,11 +135,79 @@ export interface UpdateCacheState {
   releaseEtag: string;
 }
 
+export interface UserProfile {
+  id: string;
+  displayName: string;
+  friendCode: string;
+}
+
+export interface FriendshipRecord {
+  id: string;
+  requesterId: string;
+  addresseeId: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface SharedItemRecord {
+  id: string;
+  ownerId: string;
+  partnerId: string;
+  friendshipId: string;
+  title: string;
+  itemType: "task" | "routine" | string;
+  isArchived: boolean;
+  createdAt: string;
+}
+
+export interface SharedCompletionRecord {
+  id: string;
+  itemId: string;
+  userId: string;
+  completionDate: string;
+}
+
+export interface SocialCacheState {
+  myProfile?: UserProfile | null;
+  profilesById: Record<string, UserProfile>;
+  friendships: FriendshipRecord[];
+  sharedItems: SharedItemRecord[];
+  sharedCompletions: SharedCompletionRecord[];
+  lastSyncedAtMillis: number;
+}
+
+export interface AuthSignUpResponse {
+  status: "authenticated" | "otp_pending" | string;
+  email: string;
+  message: string;
+}
+
+export interface ResolvedFriend {
+  friendshipId: string;
+  partnerId: string;
+  displayName: string;
+  friendCode: string;
+  initial: string;
+  isIncoming: boolean;
+  status: string;
+}
+
+export interface ResolvedSharedItem {
+  item: SharedItemRecord;
+  partnerId: string;
+  partnerDisplayName: string;
+  partnerInitial: string;
+  completionDateKey: string;
+  myCompleted: boolean;
+  partnerCompleted: boolean;
+}
+
 export interface DesktopLocalState {
   payload: KokinaSyncPayload;
   lastActiveDateKey?: string | null;
   syncConfig: SyncConfig;
   supabaseConfig: SupabaseConfig;
+  social?: SocialCacheState;
   realtimeConnected: boolean;
   updateCache: UpdateCacheState;
   activeFocusSession?: ActiveFocusSession | null;
@@ -255,3 +323,115 @@ export const SKIP_REASON_LABELS: Record<SkipReason, string> = {
   OVERWHELMED: "Gözümde Büyüdü",
   NO_TIME: "Vakit Kalmadı",
 };
+
+export const SHARED_TASK_SENTINEL_DATE = "1970-01-01";
+
+export function normalizeFriendCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 6);
+}
+
+export function formatFriendCode(raw: string): string {
+  const norm = normalizeFriendCode(raw);
+  if (norm.length <= 3) return norm;
+  return `${norm.slice(0, 3)}-${norm.slice(3)}`;
+}
+
+export function extractInitial(name: string): string {
+  const t = name.trim();
+  if (!t) return "?";
+  const first = t[0];
+  if (first === "i") return "İ";
+  if (first === "ı") return "I";
+  return first.toLocaleUpperCase("tr-TR");
+}
+
+export function resolveFriendsByStatus(
+  social: SocialCacheState | undefined,
+  myUserId: string
+): {
+  accepted: ResolvedFriend[];
+  incoming: ResolvedFriend[];
+  outgoing: ResolvedFriend[];
+} {
+  if (!social || !myUserId) return { accepted: [], incoming: [], outgoing: [] };
+  const accepted: ResolvedFriend[] = [];
+  const incoming: ResolvedFriend[] = [];
+  const outgoing: ResolvedFriend[] = [];
+  const seenAccepted = new Set<string>();
+
+  for (const f of social.friendships ?? []) {
+    const isIncoming = f.addresseeId === myUserId;
+    const partnerId = f.requesterId === myUserId ? f.addresseeId : f.requesterId;
+    if (!partnerId || partnerId === myUserId) continue;
+    const prof = social.profilesById?.[partnerId];
+    const displayName = prof?.displayName?.trim() || "Kokina Kullanıcısı";
+    const resolved: ResolvedFriend = {
+      friendshipId: f.id,
+      partnerId,
+      displayName,
+      friendCode: prof?.friendCode ? formatFriendCode(prof.friendCode) : "",
+      initial: extractInitial(displayName),
+      isIncoming,
+      status: f.status,
+    };
+    if (f.status === "accepted") {
+      if (!seenAccepted.has(partnerId)) {
+        seenAccepted.add(partnerId);
+        accepted.push(resolved);
+      }
+    } else if (f.status === "pending") {
+      if (isIncoming) incoming.push(resolved);
+      else outgoing.push(resolved);
+    }
+  }
+  accepted.sort((a, b) => a.displayName.localeCompare(b.displayName, "tr"));
+  return { accepted, incoming, outgoing };
+}
+
+export function resolveSharedItems(
+  social: SocialCacheState | undefined,
+  myUserId: string,
+  itemType: "task" | "routine",
+  localToday: string
+): ResolvedSharedItem[] {
+  if (!social || !myUserId) return [];
+  const dateKey = itemType === "routine" ? localToday : SHARED_TASK_SENTINEL_DATE;
+  const out: ResolvedSharedItem[] = [];
+  for (const item of social.sharedItems ?? []) {
+    if (item.isArchived || item.itemType !== itemType) continue;
+    let partnerId = "";
+    if (item.ownerId === myUserId && item.partnerId && item.partnerId !== myUserId) {
+      partnerId = item.partnerId;
+    } else if (item.partnerId === myUserId && item.ownerId && item.ownerId !== myUserId) {
+      partnerId = item.ownerId;
+    } else if (item.friendshipId) {
+      const fr = (social.friendships ?? []).find((f) => f.id === item.friendshipId);
+      if (fr) partnerId = fr.requesterId === myUserId ? fr.addresseeId : fr.requesterId;
+    } else {
+      partnerId = item.ownerId !== myUserId ? item.ownerId : item.partnerId;
+    }
+    if (!partnerId) continue;
+
+    const myCompleted = (social.sharedCompletions ?? []).some(
+      (c) => c.itemId === item.id && c.userId === myUserId && c.completionDate === dateKey
+    );
+    const partnerCompleted = (social.sharedCompletions ?? []).some(
+      (c) => c.itemId === item.id && c.userId === partnerId && c.completionDate === dateKey
+    );
+    const partnerDisplayName = social.profilesById?.[partnerId]?.displayName?.trim() || "Arkadaş";
+    out.push({
+      item,
+      partnerId,
+      partnerDisplayName,
+      partnerInitial: extractInitial(partnerDisplayName),
+      completionDateKey: dateKey,
+      myCompleted,
+      partnerCompleted,
+    });
+  }
+  return out;
+}

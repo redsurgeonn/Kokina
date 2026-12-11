@@ -437,6 +437,91 @@ pub struct UpdateCacheState {
     pub release_etag: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub friend_code: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendshipRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub requester_id: String,
+    #[serde(default)]
+    pub addressee_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedItemRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub partner_id: String,
+    #[serde(default)]
+    pub friendship_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub item_type: String,
+    #[serde(default)]
+    pub is_archived: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedCompletionRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub item_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub completion_date: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialCacheState {
+    #[serde(default)]
+    pub my_profile: Option<UserProfile>,
+    #[serde(default)]
+    pub profiles_by_id: HashMap<String, UserProfile>,
+    #[serde(default)]
+    pub friendships: Vec<FriendshipRecord>,
+    #[serde(default)]
+    pub shared_items: Vec<SharedItemRecord>,
+    #[serde(default)]
+    pub shared_completions: Vec<SharedCompletionRecord>,
+    #[serde(default)]
+    pub last_synced_at_millis: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSignUpResponse {
+    pub status: String,
+    pub email: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopLocalState {
@@ -448,6 +533,8 @@ pub struct DesktopLocalState {
     pub sync_config: SyncConfig,
     #[serde(default)]
     pub supabase_config: SupabaseConfig,
+    #[serde(default)]
+    pub social: SocialCacheState,
     #[serde(default)]
     pub realtime_connected: bool,
     #[serde(default)]
@@ -476,6 +563,7 @@ impl Default for DesktopLocalState {
             last_active_date_key: None,
             sync_config: SyncConfig::default(),
             supabase_config: SupabaseConfig::default(),
+            social: SocialCacheState::default(),
             realtime_connected: false,
             update_cache: UpdateCacheState::default(),
             active_focus_session: None,

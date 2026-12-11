@@ -3,7 +3,9 @@ pub mod layout;
 #[cfg(windows)]
 mod win32_d2d;
 
-use crate::domain::today_date_key;
+use crate::domain::{
+    resolve_shared_items, today_date_key, SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK,
+};
 use crate::models::{DesktopLocalState, LogStatus, TaskType, ThemeMode, WidgetLayerMode};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -20,6 +22,10 @@ pub struct NativeWidgetRow {
     pub title: String,
     pub completed: bool,
     pub badge_text: String,
+    pub shared_item_id: Option<String>,
+    pub shared_item_type: Option<String>,
+    pub partner_initial: Option<String>,
+    pub partner_completed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -34,9 +40,10 @@ pub struct NativeWidgetSnapshot {
     pub rows: Vec<NativeWidgetRow>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum NativeWidgetAction {
     ToggleTask(i64),
+    ToggleSharedItem(String, String),
     ToggleLock(NativeWidgetKind),
     ToggleLayer(NativeWidgetKind),
     SavePosition(NativeWidgetKind, i32, i32),
@@ -76,6 +83,34 @@ pub fn build_snapshots_from_state(
     let mut task_rows = Vec::new();
     let mut routine_rows = Vec::new();
 
+    if state.supabase_config.is_authenticated() {
+        let uid = &state.supabase_config.user_id;
+        for shared in resolve_shared_items(&state.social, uid, SHARED_ITEM_TYPE_TASK, &today) {
+            task_rows.push(NativeWidgetRow {
+                task_id: 0,
+                title: shared.item.title,
+                completed: shared.my_completed,
+                badge_text: String::new(),
+                shared_item_id: Some(shared.item.id),
+                shared_item_type: Some(SHARED_ITEM_TYPE_TASK.to_string()),
+                partner_initial: Some(shared.partner_initial),
+                partner_completed: shared.partner_completed,
+            });
+        }
+        for shared in resolve_shared_items(&state.social, uid, SHARED_ITEM_TYPE_ROUTINE, &today) {
+            routine_rows.push(NativeWidgetRow {
+                task_id: 0,
+                title: shared.item.title,
+                completed: shared.my_completed,
+                badge_text: String::new(),
+                shared_item_id: Some(shared.item.id),
+                shared_item_type: Some(SHARED_ITEM_TYPE_ROUTINE.to_string()),
+                partner_initial: Some(shared.partner_initial),
+                partner_completed: shared.partner_completed,
+            });
+        }
+    }
+
     for task in &state.payload.tasks {
         if task.is_archived {
             continue;
@@ -91,6 +126,10 @@ pub fn build_snapshots_from_state(
                     title: task.title.clone(),
                     completed,
                     badge_text: task.resistance_score.to_string(),
+                    shared_item_id: None,
+                    shared_item_type: None,
+                    partner_initial: None,
+                    partner_completed: false,
                 });
             }
             TaskType::DailyRoutine => {
@@ -108,6 +147,10 @@ pub fn build_snapshots_from_state(
                     title: task.title.clone(),
                     completed,
                     badge_text: badge,
+                    shared_item_id: None,
+                    shared_item_type: None,
+                    partner_initial: None,
+                    partner_completed: false,
                 });
             }
         }
@@ -182,5 +225,96 @@ impl NativeWidgetManager {
         if let Some(ref h) = self.handle {
             h.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK, SHARED_TASK_SENTINEL_DATE};
+    use crate::models::{
+        FriendshipRecord, SharedCompletionRecord, SharedItemRecord, SupabaseConfig, TaskDto,
+        UserProfile,
+    };
+
+    #[test]
+    fn widget_snapshot_includes_shared_items_and_grows_dynamic_height() {
+        let mut state = DesktopLocalState::default();
+        state.supabase_config = SupabaseConfig {
+            project_url: "https://example.supabase.co".to_string(),
+            publishable_key: "sb_publishable_test".to_string(),
+            user_id: "u1".to_string(),
+            access_token: "jwt".to_string(),
+            ..Default::default()
+        };
+        state.social.profiles_by_id.insert(
+            "u2".to_string(),
+            UserProfile {
+                id: "u2".to_string(),
+                display_name: "Ece".to_string(),
+                friend_code: "AA1-BB2".to_string(),
+            },
+        );
+        state.social.friendships.push(FriendshipRecord {
+            id: "f1".to_string(),
+            requester_id: "u1".to_string(),
+            addressee_id: "u2".to_string(),
+            status: "accepted".to_string(),
+            created_at: String::new(),
+        });
+        state.social.shared_items.push(SharedItemRecord {
+            id: "st1".to_string(),
+            owner_id: "u1".to_string(),
+            partner_id: "u2".to_string(),
+            friendship_id: "f1".to_string(),
+            title: "Ortak rapor".to_string(),
+            item_type: SHARED_ITEM_TYPE_TASK.to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        state.social.shared_items.push(SharedItemRecord {
+            id: "sr1".to_string(),
+            owner_id: "u2".to_string(),
+            partner_id: "u1".to_string(),
+            friendship_id: "f1".to_string(),
+            title: "Sabah esneme".to_string(),
+            item_type: SHARED_ITEM_TYPE_ROUTINE.to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        state.social.shared_completions.push(SharedCompletionRecord {
+            id: "c1".to_string(),
+            item_id: "st1".to_string(),
+            user_id: "u2".to_string(),
+            completion_date: SHARED_TASK_SENTINEL_DATE.to_string(),
+        });
+        state.payload.tasks.push(TaskDto {
+            id: 1,
+            title: "Kişisel görev".to_string(),
+            task_type: TaskType::OneTime,
+            resistance_score: 5,
+            smallest_first_step: None,
+            is_off_day_task: false,
+            is_weekly_focus: false,
+            is_archived: false,
+            created_at: 100,
+            updated_at: 100,
+        });
+
+        let (tasks_snap, routines_snap) = build_snapshots_from_state(&state);
+        assert_eq!(tasks_snap.rows.len(), 2);
+        assert_eq!(tasks_snap.rows[0].shared_item_id.as_deref(), Some("st1"));
+        assert_eq!(tasks_snap.rows[0].partner_initial.as_deref(), Some("E"));
+        assert!(!tasks_snap.rows[0].completed);
+        assert!(tasks_snap.rows[0].partner_completed);
+        assert!(tasks_snap.rows[1].shared_item_id.is_none());
+
+        assert_eq!(routines_snap.rows.len(), 1);
+        assert_eq!(routines_snap.rows[0].shared_item_id.as_deref(), Some("sr1"));
+        assert!(!routines_snap.rows[0].partner_completed);
+
+        let metrics = layout::compute_widget_layout(tasks_snap.rows.len(), 1040.0);
+        // 38 + 4 + (2 * 34) + 10 = 120.0
+        assert_eq!(metrics.height_dip, 120.0);
     }
 }

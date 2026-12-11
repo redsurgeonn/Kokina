@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "kokina-desktop"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",

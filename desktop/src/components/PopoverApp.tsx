@@ -13,6 +13,7 @@ import {
   IconBolt,
   IconCheck,
   IconChevronRight,
+  IconClose,
   IconEye,
   IconEyeOff,
   IconPin,
@@ -25,19 +26,26 @@ import {
 import {
   type ActionFeedbackResponse,
   type ActiveFocusSession,
+  type AuthSignUpResponse,
   type DesktopLocalState,
   type HabitTrackingMode,
   type KokinaMood,
   type PendingEvaluationItem,
+  type ResolvedFriend,
+  type ResolvedSharedItem,
   type RoutineReminderConfig,
   type SkipReason,
   type TaskDto,
   type TaskType,
   SKIP_REASON_LABELS,
   evaluateHabitStatus,
+  formatFriendCode,
   isNewerVersion,
   isWinterMonth,
+  normalizeFriendCode,
   playSoftBell,
+  resolveFriendsByStatus,
+  resolveSharedItems,
   scoreForLog,
   todayDateKey,
 } from "../types";
@@ -154,11 +162,23 @@ export const PopoverApp: React.FC = () => {
 
   // Performance & Settings local form states
   const [perfPeriod, setPerfPeriod] = useState<PerfPeriod>("WEEKLY");
+  const [authTab, setAuthTab] = useState<"SIGN_IN" | "SIGN_UP">("SIGN_IN");
+  const [sbDisplayName, setSbDisplayName] = useState("");
   const [sbEmailInput, setSbEmailInput] = useState("");
   const [sbPassInput, setSbPassInput] = useState("");
+  const [otpPendingEmail, setOtpPendingEmail] = useState<string | null>(null);
+  const [otpCodeInput, setOtpCodeInput] = useState("");
+  const [otpCountdownSec, setOtpCountdownSec] = useState(0);
+  const [friendCodeInput, setFriendCodeInput] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [autostartOn, setAutostartOn] = useState(false);
+
+  useEffect(() => {
+    if (otpCountdownSec <= 0) return;
+    const t = window.setTimeout(() => setOtpCountdownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [otpCountdownSec]);
 
   const showIsland = (text: string, mood: KokinaMood, border: string, durationMs = 4500, showOffDay = false) => {
     if (islandTimerRef.current) window.clearTimeout(islandTimerRef.current);
@@ -716,6 +736,44 @@ export const PopoverApp: React.FC = () => {
   }, [state]);
 
   const isSupabaseAuthed = Boolean(state?.supabaseConfig?.userId && (state?.supabaseConfig?.accessToken || state?.supabaseConfig?.refreshToken));
+  const myUserId = state?.supabaseConfig?.userId ?? "";
+
+  const friendsSplit = useMemo(
+    () => (isSupabaseAuthed ? resolveFriendsByStatus(state?.social, myUserId) : { accepted: [], incoming: [], outgoing: [] }),
+    [isSupabaseAuthed, state?.social, myUserId]
+  );
+
+  const sharedTasks = useMemo(
+    () => (isSupabaseAuthed ? resolveSharedItems(state?.social, myUserId, "task", today) : []),
+    [isSupabaseAuthed, state?.social, myUserId, today]
+  );
+
+  const sharedRoutines = useMemo(
+    () => (isSupabaseAuthed ? resolveSharedItems(state?.social, myUserId, "routine", today) : []),
+    [isSupabaseAuthed, state?.social, myUserId, today]
+  );
+
+  const handleToggleShared = useCallback(async (shared: ResolvedSharedItem) => {
+    try {
+      const s = await invoke<DesktopLocalState>("toggle_shared_completion", {
+        itemId: shared.item.id,
+        itemType: shared.item.itemType,
+      });
+      setState(s);
+    } catch (err) {
+      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+    }
+  }, []);
+
+  const handleDeleteShared = useCallback(async (itemId: string) => {
+    try {
+      const s = await invoke<DesktopLocalState>("delete_shared_item", { itemId });
+      setState(s);
+      showIsland("Ortak öğe silindi.", "CALM", "var(--card-border)", 2500);
+    } catch (err) {
+      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+    }
+  }, []);
 
   return (
     <div data-theme={theme} className="window-frame">
@@ -927,6 +985,8 @@ export const PopoverApp: React.FC = () => {
                   weeklyFocusTask={weeklyFocusTask?.type === "ONE_TIME" ? weeklyFocusTask : null}
                   pendingTasks={oneTimeSplit.pending}
                   handledTasks={oneTimeSplit.handled}
+                  sharedItems={sharedTasks}
+                  sharedAccent="tasks"
                   latestTodayLogByTask={latestTodayLogByTask}
                   spinTrigger={spinTrigger}
                   paused={!popoverVisible}
@@ -934,6 +994,8 @@ export const PopoverApp: React.FC = () => {
                   onTick={handleTickTask}
                   onSkip={handleSkipTarget}
                   onEdit={handleEditTarget}
+                  onToggleShared={handleToggleShared}
+                  onDeleteShared={handleDeleteShared}
                 />
               </div>
 
@@ -949,6 +1011,8 @@ export const PopoverApp: React.FC = () => {
                   weeklyFocusTask={weeklyFocusTask?.type === "DAILY_ROUTINE" ? weeklyFocusTask : null}
                   pendingTasks={routineSplit.pending}
                   handledTasks={routineSplit.handled}
+                  sharedItems={sharedRoutines}
+                  sharedAccent="routines"
                   latestTodayLogByTask={latestTodayLogByTask}
                   spinTrigger={spinTrigger}
                   paused={!popoverVisible}
@@ -956,6 +1020,8 @@ export const PopoverApp: React.FC = () => {
                   onTick={handleTickTask}
                   onSkip={handleSkipTarget}
                   onEdit={handleEditTarget}
+                  onToggleShared={handleToggleShared}
+                  onDeleteShared={handleDeleteShared}
                 />
               </div>
 
@@ -1105,82 +1171,222 @@ export const PopoverApp: React.FC = () => {
             </button>
           </div>
 
-          {/* SADE HESAP VE SENKRONİZASYON KARTI (YALNIZCA E-POSTA + ŞİFRE) */}
+          {/* HESAP VE ARKADAŞLAR KARTI (OTP AUTH + KOKİNA KODU + ARKADAŞLAR) */}
           <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>Hesap ve Senkronizasyon</div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>Hesap ve Arkadaşlar</div>
               <div style={{ fontSize: 11, color: "var(--on-muted)", marginTop: 2 }}>
-                Verilerin hesabınla cihazlar arasında anlık eşitlenir.
+                Verilerin cihazlar arasında anlık eşitlenir; Kokina Kodu ile ortak görev paylaşabilirsin.
               </div>
             </div>
 
             {!isSupabaseAuthed ? (
-              <>
-                <input
-                  className="field"
-                  placeholder="E-posta"
-                  value={sbEmailInput}
-                  onChange={(e) => setSbEmailInput(e.target.value)}
-                />
-                <div style={{ position: "relative" }}>
+              otpPendingEmail ? (
+                <>
+                  <div style={{ fontSize: 11.5, color: "var(--on-surface)" }}>
+                    {otpPendingEmail} adresine gelen 6 haneli doğrulama kodunu gir.
+                  </div>
                   <input
                     className="field"
-                    style={{ paddingRight: 34 }}
-                    type={showPass ? "text" : "password"}
-                    placeholder="Şifre"
-                    value={sbPassInput}
-                    onChange={(e) => setSbPassInput(e.target.value)}
+                    placeholder="6 haneli kod"
+                    value={otpCodeInput}
+                    onChange={(e) => setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   />
                   <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    style={{
-                      position: "absolute",
-                      right: 6,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      background: "none",
-                      border: "none",
-                      color: "var(--on-muted)",
-                      cursor: "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
+                    className="tactile-btn amber"
+                    disabled={syncBusy || otpCodeInput.length !== 6}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      try {
+                        const msg = await invoke<string>("auth_verify_otp", {
+                          email: otpPendingEmail,
+                          token: otpCodeInput,
+                        });
+                        setOtpPendingEmail(null);
+                        setOtpCodeInput("");
+                        setOtpCountdownSec(0);
+                        setSbPassInput("");
+                        showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                      } catch (err) {
+                        showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                      } finally {
+                        setSyncBusy(false);
+                      }
                     }}
-                    title={showPass ? "Şifreyi gizle" : "Şifreyi göster"}
                   >
-                    {showPass ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+                    {syncBusy ? "Doğrulanıyor..." : "Doğrula ve Giriş Yap"}
                   </button>
-                </div>
-                <button
-                  className="tactile-btn amber"
-                  disabled={syncBusy || !sbEmailInput.trim() || !sbPassInput}
-                  onClick={async () => {
-                    setSyncBusy(true);
-                    try {
-                      const msg = await invoke<string>("connect_supabase_and_sync", {
-                        email: sbEmailInput,
-                        password: sbPassInput,
-                      });
-                      setSbPassInput("");
-                      showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
-                    } catch (err) {
-                      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
-                    } finally {
-                      setSyncBusy(false);
-                    }
-                  }}
-                >
-                  {syncBusy ? "Giriş yapılıyor..." : "Giriş Yap"}
-                </button>
-              </>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className="tactile-btn"
+                      style={{ flex: 1, fontSize: 11.5 }}
+                      disabled={syncBusy || otpCountdownSec > 0}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        try {
+                          const msg = await invoke<string>("auth_resend_otp", { email: otpPendingEmail });
+                          setOtpCountdownSec(60);
+                          showIsland(msg, "CALM", "var(--card-border)", 3000);
+                        } catch (err) {
+                          showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      {otpCountdownSec > 0 ? `Tekrar Gönder (${otpCountdownSec} sn)` : "Kodu Tekrar Gönder"}
+                    </button>
+                    <button
+                      className="tactile-btn"
+                      style={{ fontSize: 11.5 }}
+                      disabled={syncBusy}
+                      onClick={() => {
+                        setOtpPendingEmail(null);
+                        setOtpCodeInput("");
+                        setOtpCountdownSec(0);
+                      }}
+                    >
+                      Geri
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className={`tactile-btn ${authTab === "SIGN_IN" ? "amber" : ""}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setAuthTab("SIGN_IN")}
+                    >
+                      Giriş Yap
+                    </button>
+                    <button
+                      className={`tactile-btn ${authTab === "SIGN_UP" ? "amber" : ""}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setAuthTab("SIGN_UP")}
+                    >
+                      Kayıt Ol
+                    </button>
+                  </div>
+
+                  {authTab === "SIGN_UP" && (
+                    <input
+                      className="field"
+                      placeholder="Görünen Ad"
+                      value={sbDisplayName}
+                      onChange={(e) => setSbDisplayName(e.target.value)}
+                    />
+                  )}
+
+                  <input
+                    className="field"
+                    placeholder="E-posta"
+                    value={sbEmailInput}
+                    onChange={(e) => setSbEmailInput(e.target.value)}
+                  />
+                  <div style={{ position: "relative" }}>
+                    <input
+                      className="field"
+                      style={{ paddingRight: 34 }}
+                      type={showPass ? "text" : "password"}
+                      placeholder={authTab === "SIGN_UP" ? "Şifre (en az 6 karakter)" : "Şifre"}
+                      value={sbPassInput}
+                      onChange={(e) => setSbPassInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      style={{
+                        position: "absolute",
+                        right: 6,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        background: "none",
+                        border: "none",
+                        color: "var(--on-muted)",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                      title={showPass ? "Şifreyi gizle" : "Şifreyi göster"}
+                    >
+                      {showPass ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+                    </button>
+                  </div>
+
+                  {authTab === "SIGN_IN" ? (
+                    <button
+                      className="tactile-btn amber"
+                      disabled={syncBusy || !sbEmailInput.trim() || !sbPassInput}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        try {
+                          const msg = await invoke<string>("auth_sign_in", {
+                            email: sbEmailInput,
+                            password: sbPassInput,
+                          });
+                          setSbPassInput("");
+                          showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                        } catch (err) {
+                          showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      {syncBusy ? "Giriş yapılıyor..." : "Giriş Yap"}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="tactile-btn amber"
+                        disabled={syncBusy || !sbDisplayName.trim() || !sbEmailInput.trim() || sbPassInput.length < 6}
+                        onClick={async () => {
+                          setSyncBusy(true);
+                          try {
+                            const res = await invoke<AuthSignUpResponse>("auth_sign_up", {
+                              displayName: sbDisplayName,
+                              email: sbEmailInput,
+                              password: sbPassInput,
+                            });
+                            if (res.status === "otp_pending") {
+                              setOtpPendingEmail(res.email);
+                              setOtpCodeInput("");
+                              setOtpCountdownSec(60);
+                              showIsland(res.message, "CALM", "var(--amber-edge)", 4000);
+                            } else {
+                              setSbPassInput("");
+                              showIsland(res.message, "PROUD", "var(--routines-edge)", 3500);
+                            }
+                          } catch (err) {
+                            showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                          } finally {
+                            setSyncBusy(false);
+                          }
+                        }}
+                      >
+                        {syncBusy ? "Kayıt yapılıyor..." : "Kayıt Ol"}
+                      </button>
+                      <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
+                        Yerel görev ve rutinlerin silinmez, yeni hesabınla korunur.
+                      </div>
+                    </>
+                  )}
+                </>
+              )
             ) : (
               <>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div>
                     <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                      {state?.supabaseConfig.email || "Bağlı hesap"}
+                      {state?.social?.myProfile?.displayName || state?.supabaseConfig.email || "Bağlı hesap"}
                     </div>
+                    {state?.social?.myProfile?.displayName && state?.supabaseConfig.email && (
+                      <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
+                        {state.supabaseConfig.email}
+                      </div>
+                    )}
                     {(state?.supabaseConfig.lastSyncedAtMillis ?? 0) > 0 && (
                       <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
                         Son eşitleme:{" "}
@@ -1205,6 +1411,38 @@ export const PopoverApp: React.FC = () => {
                     {state?.realtimeConnected ? "Canlı Bağlı" : "Çevrimdışı"}
                   </span>
                 </div>
+
+                {state?.social?.myProfile?.friendCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = formatFriendCode(state.social!.myProfile!.friendCode);
+                      navigator.clipboard?.writeText(code).catch(() => {});
+                      showIsland(`Kokina Kodu kopyalandı: ${code}`, "PROUD", "var(--routines-edge)", 2500);
+                    }}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      width: "100%",
+                      padding: "7px 10px",
+                      borderRadius: 10,
+                      background: "var(--surface-var)",
+                      border: "1.5px solid var(--card-border)",
+                      color: "var(--on-surface)",
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 10, color: "var(--on-muted)" }}>Kokina Kodun (kopyalamak için tıkla)</div>
+                      <div style={{ fontSize: 14, fontWeight: 800, letterSpacing: 1 }}>
+                        {formatFriendCode(state.social.myProfile.friendCode)}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--on-muted)" }}>Kopyala</span>
+                  </button>
+                )}
 
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
@@ -1231,13 +1469,261 @@ export const PopoverApp: React.FC = () => {
                     style={{ flex: 1 }}
                     disabled={syncBusy}
                     onClick={async () => {
-                      const s = await invoke<DesktopLocalState>("sign_out_supabase");
+                      const s = await invoke<DesktopLocalState>("auth_sign_out");
                       setState(s);
                       showIsland("Hesaptan çıkış yapıldı.", "CALM", "var(--card-border)", 2500);
                     }}
                   >
                     Çıkış Yap
                   </button>
+                </div>
+
+                <div style={{ borderTop: "1px solid var(--card-border)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      className="field"
+                      style={{ flex: 1 }}
+                      placeholder="Arkadaş Kodu Gir (XXX-XXX)"
+                      value={friendCodeInput}
+                      onChange={(e) => setFriendCodeInput(formatFriendCode(e.target.value))}
+                    />
+                    <button
+                      className="tactile-btn routines"
+                      disabled={syncBusy || normalizeFriendCode(friendCodeInput).length !== 6}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        try {
+                          const msg = await invoke<string>("add_friend_by_code", { code: friendCodeInput });
+                          setFriendCodeInput("");
+                          showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                        } catch (err) {
+                          showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      Ekle
+                    </button>
+                  </div>
+
+                  {friendsSplit.incoming.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700 }}>Gelen İstekler</div>
+                      {friendsSplit.incoming.map((req) => (
+                        <div
+                          key={req.friendshipId}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "6px 8px",
+                            borderRadius: 9,
+                            background: "var(--surface-var)",
+                            border: "1px solid var(--card-border)",
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 700 }}>{req.displayName}</div>
+                            {req.friendCode && (
+                              <div style={{ fontSize: 10, color: "var(--on-muted)" }}>{req.friendCode}</div>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", gap: 5 }}>
+                            <button
+                              type="button"
+                              title="Kabul Et"
+                              disabled={syncBusy}
+                              onClick={async () => {
+                                setSyncBusy(true);
+                                try {
+                                  const s = await invoke<DesktopLocalState>("respond_friend_request", {
+                                    friendshipId: req.friendshipId,
+                                    accept: true,
+                                  });
+                                  setState(s);
+                                  showIsland("Arkadaşlık isteği kabul edildi.", "PROUD", "var(--routines-edge)", 2500);
+                                } catch (err) {
+                                  showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+                                } finally {
+                                  setSyncBusy(false);
+                                }
+                              }}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 7,
+                                border: "1.5px solid var(--routines-edge)",
+                                background: "var(--routines-fill)",
+                                color: "var(--on-routines)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <IconCheck size={14} color="var(--on-routines)" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Reddet"
+                              disabled={syncBusy}
+                              onClick={async () => {
+                                setSyncBusy(true);
+                                try {
+                                  const s = await invoke<DesktopLocalState>("respond_friend_request", {
+                                    friendshipId: req.friendshipId,
+                                    accept: false,
+                                  });
+                                  setState(s);
+                                  showIsland("İstek reddedildi.", "CALM", "var(--card-border)", 2500);
+                                } catch (err) {
+                                  showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+                                } finally {
+                                  setSyncBusy(false);
+                                }
+                              }}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 7,
+                                border: "1.5px solid var(--card-border)",
+                                background: "var(--card)",
+                                color: "var(--on-muted)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <IconClose size={13} color="var(--on-muted)" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {friendsSplit.outgoing.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: "var(--on-muted)" }}>Gönderilen İstekler</div>
+                      {friendsSplit.outgoing.map((req) => (
+                        <div
+                          key={req.friendshipId}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "5px 8px",
+                            borderRadius: 8,
+                            background: "var(--surface-var)",
+                            fontSize: 11,
+                            color: "var(--on-muted)",
+                          }}
+                        >
+                          <span>{req.displayName} • Onay bekliyor</span>
+                          <button
+                            type="button"
+                            title="İsteği İptal Et"
+                            onClick={async () => {
+                              const s = await invoke<DesktopLocalState>("remove_friend", {
+                                friendshipId: req.friendshipId,
+                              });
+                              setState(s);
+                            }}
+                            style={{ background: "none", border: "none", cursor: "pointer", color: "var(--on-muted)" }}
+                          >
+                            <IconClose size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 700 }}>
+                      Arkadaşlarım ({friendsSplit.accepted.length})
+                    </div>
+                    {friendsSplit.accepted.length === 0 ? (
+                      <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                        Henüz arkadaşın yok. Kodunu paylaş veya arkadaş kodu gir.
+                      </div>
+                    ) : (
+                      friendsSplit.accepted.map((fr) => (
+                        <div
+                          key={fr.friendshipId}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            padding: "6px 8px",
+                            borderRadius: 9,
+                            background: "var(--surface-var)",
+                            border: "1px solid var(--card-border)",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: "50%",
+                                background: "var(--routines-fill)",
+                                color: "var(--on-routines)",
+                                fontSize: 11,
+                                fontWeight: 800,
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }}
+                            >
+                              {fr.initial}
+                            </span>
+                            <div>
+                              <div style={{ fontSize: 12, fontWeight: 700 }}>{fr.displayName}</div>
+                              {fr.friendCode && (
+                                <div style={{ fontSize: 10, color: "var(--on-muted)" }}>{fr.friendCode}</div>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            title="Arkadaşlıktan Çıkar"
+                            disabled={syncBusy}
+                            onClick={async () => {
+                              setSyncBusy(true);
+                              try {
+                                const s = await invoke<DesktopLocalState>("remove_friend", {
+                                  friendshipId: fr.friendshipId,
+                                });
+                                setState(s);
+                                showIsland("Arkadaş listesinden çıkarıldı.", "CALM", "var(--card-border)", 2500);
+                              } catch (err) {
+                                showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+                              } finally {
+                                setSyncBusy(false);
+                              }
+                            }}
+                            style={{
+                              width: 26,
+                              height: 26,
+                              borderRadius: 7,
+                              border: "1px solid var(--card-border)",
+                              background: "var(--card)",
+                              color: "var(--on-muted)",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <IconClose size={12} color="var(--on-muted)" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
               </>
             )}
@@ -1434,6 +1920,8 @@ export const PopoverApp: React.FC = () => {
           editingTask={editorTask === "NEW" ? null : editorTask}
           defaultType={activeTabIdx === 1 ? "DAILY_ROUTINE" : "ONE_TIME"}
           state={state}
+          isSignedIn={isSupabaseAuthed}
+          acceptedFriends={friendsSplit.accepted}
           onClose={() => setEditorTask(null)}
           onSaved={(s) => {
             setState(s);
@@ -1854,6 +2342,8 @@ const TaskListSection: React.FC<{
   weeklyFocusTask: TaskDto | null;
   pendingTasks: TaskDto[];
   handledTasks: TaskDto[];
+  sharedItems: ResolvedSharedItem[];
+  sharedAccent: "tasks" | "routines";
   latestTodayLogByTask: Map<number, any>;
   spinTrigger: number;
   paused: boolean;
@@ -1861,11 +2351,15 @@ const TaskListSection: React.FC<{
   onTick: (t: TaskDto) => void;
   onSkip: (t: TaskDto) => void;
   onEdit: (t: TaskDto) => void;
+  onToggleShared: (s: ResolvedSharedItem) => void;
+  onDeleteShared: (itemId: string) => void;
 }> = React.memo(({
   isOffDay,
   weeklyFocusTask,
   pendingTasks,
   handledTasks,
+  sharedItems,
+  sharedAccent,
   latestTodayLogByTask,
   spinTrigger,
   paused,
@@ -1873,6 +2367,8 @@ const TaskListSection: React.FC<{
   onTick,
   onSkip,
   onEdit,
+  onToggleShared,
+  onDeleteShared,
 }) => (
   <>
     {isOffDay && (
@@ -1936,7 +2432,109 @@ const TaskListSection: React.FC<{
       </div>
     )}
 
-    {pendingTasks.length === 0 && !weeklyFocusTask ? (
+    {sharedItems.map((shared) => {
+      const accentFill = sharedAccent === "routines" ? "var(--routines-fill)" : "var(--tasks-fill)";
+      const accentEdge = sharedAccent === "routines" ? "var(--routines-edge)" : "var(--tasks-edge)";
+      const onAccent = sharedAccent === "routines" ? "var(--on-routines)" : "var(--on-tasks)";
+      return (
+        <div
+          key={`shared-${shared.item.id}`}
+          className="tactile-card"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "9px 10px",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onToggleShared(shared)}
+            title={shared.myCompleted ? "Tik kaldır" : "Tamamlandı işaretle"}
+            style={{
+              width: 22,
+              height: 22,
+              borderRadius: 6,
+              border: `1.5px solid ${shared.myCompleted ? accentEdge : "var(--card-border)"}`,
+              background: shared.myCompleted ? accentFill : "var(--surface-var)",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              flexShrink: 0,
+            }}
+          >
+            {shared.myCompleted && <IconCheck size={13} color={onAccent} />}
+          </button>
+
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontWeight: 700,
+                fontSize: 13,
+                color: shared.myCompleted ? "var(--on-muted)" : "var(--on-surface)",
+                textDecoration: shared.myCompleted ? "line-through" : "none",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {shared.item.title}
+            </div>
+            <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
+              Ortak • {shared.partnerDisplayName}
+            </div>
+          </div>
+
+          <span
+            title={
+              shared.partnerCompleted
+                ? `${shared.partnerDisplayName} tamamladı`
+                : `${shared.partnerDisplayName} henüz tamamlamadı`
+            }
+            style={{
+              width: 22,
+              height: 22,
+              borderRadius: "50%",
+              background: shared.partnerCompleted ? "var(--routines-fill)" : "transparent",
+              border: shared.partnerCompleted
+                ? "1px solid var(--routines-edge)"
+                : "1.5px solid var(--on-muted)",
+              opacity: shared.partnerCompleted ? 1 : 0.65,
+              color: shared.partnerCompleted ? "var(--on-routines)" : "var(--on-muted)",
+              fontSize: 10.5,
+              fontWeight: shared.partnerCompleted ? 800 : 600,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            {shared.partnerInitial}
+          </span>
+
+          <button
+            type="button"
+            title="Ortak öğeyi sil"
+            onClick={() => onDeleteShared(shared.item.id)}
+            style={{
+              background: "none",
+              border: "none",
+              color: "var(--on-muted)",
+              cursor: "pointer",
+              padding: 2,
+              opacity: 0.6,
+              display: "inline-flex",
+              alignItems: "center",
+            }}
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      );
+    })}
+
+    {pendingTasks.length === 0 && !weeklyFocusTask && sharedItems.length === 0 ? (
       <div className="tactile-card" style={{ textAlign: "center", padding: "20px 14px" }}>
         <KokinaMascot
           mood={handledTasks.length > 0 ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
@@ -2052,11 +2650,14 @@ const TaskEditorModal: React.FC<{
   editingTask: TaskDto | null;
   defaultType: TaskType;
   state: DesktopLocalState;
+  isSignedIn: boolean;
+  acceptedFriends: ResolvedFriend[];
   onClose: () => void;
   onSaved: (s: DesktopLocalState) => void;
-}> = ({ editingTask, defaultType, state, onClose, onSaved }) => {
+}> = ({ editingTask, defaultType, state, isSignedIn, acceptedFriends, onClose, onSaved }) => {
   const [title, setTitle] = useState(editingTask?.title ?? "");
   const [taskType, setTaskType] = useState<TaskType>(editingTask?.type ?? defaultType);
+  const [selectedFriend, setSelectedFriend] = useState<ResolvedFriend | null>(null);
   const [resistance, setResistance] = useState(editingTask?.resistanceScore ?? 5);
   const [firstStep, setFirstStep] = useState(editingTask?.smallestFirstStep ?? "");
   const [isOffDayTask, setIsOffDayTask] = useState(editingTask?.isOffDayTask ?? false);
@@ -2113,6 +2714,31 @@ const TaskEditorModal: React.FC<{
             Günlük Rutin
           </button>
         </div>
+
+        {!editingTask && isSignedIn && (
+          <div>
+            <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginBottom: 4 }}>Paylaşım</div>
+            <div style={{ display: "flex", gap: 5, overflowX: "auto", paddingBottom: 2 }}>
+              <button
+                className={`tactile-btn ${selectedFriend === null ? "amber" : ""}`}
+                style={{ fontSize: 11, padding: "5px 9px", whiteSpace: "nowrap" }}
+                onClick={() => setSelectedFriend(null)}
+              >
+                Sadece Ben
+              </button>
+              {acceptedFriends.map((fr) => (
+                <button
+                  key={fr.partnerId}
+                  className={`tactile-btn ${selectedFriend?.partnerId === fr.partnerId ? "routines" : ""}`}
+                  style={{ fontSize: 11, padding: "5px 9px", whiteSpace: "nowrap" }}
+                  onClick={() => setSelectedFriend(fr)}
+                >
+                  {fr.displayName}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div>
           <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginBottom: 4 }}>Başlangıç direnci: {resistance}/10</div>
@@ -2212,6 +2838,16 @@ const TaskEditorModal: React.FC<{
             style={{ flex: 1 }}
             disabled={!title.trim()}
             onClick={async () => {
+              if (!editingTask && selectedFriend) {
+                const s = await invoke<DesktopLocalState>("create_shared_item", {
+                  title,
+                  itemType: taskType === "DAILY_ROUTINE" ? "routine" : "task",
+                  partnerId: selectedFriend.partnerId,
+                  friendshipId: selectedFriend.friendshipId,
+                });
+                onSaved(s);
+                return;
+              }
               const [hh, mm] = remTime.split(":").map((v) => Number(v) || 0);
               const s = await invoke<DesktopLocalState>("save_task", {
                 input: {

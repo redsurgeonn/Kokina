@@ -1,6 +1,7 @@
 use crate::models::{
-    DesktopLocalState, HabitGraduationStatus, HabitTrackingMode, KokinaSyncPayload, LogStatus,
-    PendingEvaluationItem, TaskDto, TaskLogDto, TaskType,
+    DesktopLocalState, FriendshipRecord, HabitGraduationStatus, HabitTrackingMode,
+    KokinaSyncPayload, LogStatus, PendingEvaluationItem, SharedCompletionRecord, SharedItemRecord,
+    SocialCacheState, TaskDto, TaskLogDto, TaskType,
 };
 use chrono::{Local, NaiveDate};
 use std::collections::{HashMap, HashSet};
@@ -498,6 +499,154 @@ pub fn merge_sync_payloads(
     }
 }
 
+pub const SHARED_TASK_SENTINEL_DATE: &str = "1970-01-01";
+pub const SHARED_ITEM_TYPE_TASK: &str = "task";
+pub const SHARED_ITEM_TYPE_ROUTINE: &str = "routine";
+
+pub fn normalize_friend_code(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .take(6)
+        .collect()
+}
+
+pub fn format_friend_code(raw: &str) -> String {
+    let norm = normalize_friend_code(raw);
+    if norm.len() <= 3 {
+        norm
+    } else {
+        format!("{}-{}", &norm[..3], &norm[3..])
+    }
+}
+
+pub fn extract_initial(name: &str) -> String {
+    let trimmed = name.trim();
+    match trimmed.chars().next() {
+        None => "?".to_string(),
+        Some('i') => "İ".to_string(),
+        Some('ı') => "I".to_string(),
+        Some(c) => c.to_uppercase().collect(),
+    }
+}
+
+pub fn shared_completion_date_for(item_type: &str, local_today: &str) -> String {
+    if item_type == SHARED_ITEM_TYPE_ROUTINE {
+        local_today.to_string()
+    } else {
+        SHARED_TASK_SENTINEL_DATE.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSharedItem {
+    pub item: SharedItemRecord,
+    pub partner_id: String,
+    pub partner_display_name: String,
+    pub partner_initial: String,
+    pub completion_date_key: String,
+    pub my_completed: bool,
+    pub partner_completed: bool,
+}
+
+pub fn partner_id_for_shared_item(
+    item: &SharedItemRecord,
+    friendships: &[FriendshipRecord],
+    my_user_id: &str,
+) -> String {
+    if item.owner_id == my_user_id && !item.partner_id.is_empty() && item.partner_id != my_user_id {
+        return item.partner_id.clone();
+    }
+    if item.partner_id == my_user_id && !item.owner_id.is_empty() && item.owner_id != my_user_id {
+        return item.owner_id.clone();
+    }
+    if !item.friendship_id.is_empty() {
+        if let Some(f) = friendships.iter().find(|f| f.id == item.friendship_id) {
+            return if f.requester_id == my_user_id {
+                f.addressee_id.clone()
+            } else {
+                f.requester_id.clone()
+            };
+        }
+    }
+    if item.owner_id != my_user_id {
+        item.owner_id.clone()
+    } else {
+        item.partner_id.clone()
+    }
+}
+
+pub fn resolve_shared_items(
+    social: &SocialCacheState,
+    my_user_id: &str,
+    item_type: &str,
+    local_today: &str,
+) -> Vec<ResolvedSharedItem> {
+    if my_user_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for item in &social.shared_items {
+        if item.is_archived || item.item_type != item_type {
+            continue;
+        }
+        let partner_id = partner_id_for_shared_item(item, &social.friendships, my_user_id);
+        if partner_id.is_empty() {
+            continue;
+        }
+        let date_key = shared_completion_date_for(&item.item_type, local_today);
+        let my_completed = social.shared_completions.iter().any(|c| {
+            c.item_id == item.id && c.user_id == my_user_id && c.completion_date == date_key
+        });
+        let partner_completed = social.shared_completions.iter().any(|c| {
+            c.item_id == item.id && c.user_id == partner_id && c.completion_date == date_key
+        });
+        let partner_display_name = social
+            .profiles_by_id
+            .get(&partner_id)
+            .map(|p| p.display_name.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Arkadaş")
+            .to_string();
+        let partner_initial = extract_initial(&partner_display_name);
+
+        out.push(ResolvedSharedItem {
+            item: item.clone(),
+            partner_id,
+            partner_display_name,
+            partner_initial,
+            completion_date_key: date_key,
+            my_completed,
+            partner_completed,
+        });
+    }
+    out
+}
+
+pub fn toggle_local_shared_completion(
+    completions: &mut Vec<SharedCompletionRecord>,
+    item_id: &str,
+    user_id: &str,
+    completion_date: &str,
+) -> bool {
+    let before = completions.len();
+    completions.retain(|c| {
+        !(c.item_id == item_id && c.user_id == user_id && c.completion_date == completion_date)
+    });
+    if completions.len() < before {
+        false
+    } else {
+        completions.push(SharedCompletionRecord {
+            id: String::new(),
+            item_id: item_id.to_string(),
+            user_id: user_id.to_string(),
+            completion_date: completion_date.to_string(),
+        });
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,5 +849,114 @@ mod tests {
         assert_eq!(merged.pending_evaluations[0].task_id, 8);
         assert_eq!(merged.pending_evaluations[0].date_key, "2026-12-09");
         assert_eq!(merged.pending_evaluations[0].pre_resistance_snapshot, 7);
+    }
+
+    #[test]
+    fn shared_completion_date_uses_sentinel_for_tasks_and_local_date_for_routines() {
+        assert_eq!(
+            shared_completion_date_for(SHARED_ITEM_TYPE_TASK, "2026-12-11"),
+            "1970-01-01"
+        );
+        assert_eq!(
+            shared_completion_date_for(SHARED_ITEM_TYPE_ROUTINE, "2026-12-11"),
+            "2026-12-11"
+        );
+        assert_eq!(format_friend_code("ab12cd"), "AB1-2CD");
+        assert_eq!(extract_initial("irem"), "İ");
+    }
+
+    #[test]
+    fn dual_check_matching_keeps_own_and_partner_ticks_independent() {
+        use crate::models::UserProfile;
+
+        let me = "u-me";
+        let partner = "u-partner";
+        let mut social = SocialCacheState::default();
+        social.profiles_by_id.insert(
+            partner.to_string(),
+            UserProfile {
+                id: partner.to_string(),
+                display_name: "Deniz".to_string(),
+                friend_code: "K7M-4P2".to_string(),
+            },
+        );
+        social.friendships.push(FriendshipRecord {
+            id: "f-1".to_string(),
+            requester_id: me.to_string(),
+            addressee_id: partner.to_string(),
+            status: "accepted".to_string(),
+            created_at: String::new(),
+        });
+        social.shared_items.push(SharedItemRecord {
+            id: "s-task".to_string(),
+            owner_id: me.to_string(),
+            partner_id: partner.to_string(),
+            friendship_id: "f-1".to_string(),
+            title: "Ortak alışveriş".to_string(),
+            item_type: SHARED_ITEM_TYPE_TASK.to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        social.shared_items.push(SharedItemRecord {
+            id: "s-routine".to_string(),
+            owner_id: partner.to_string(),
+            partner_id: me.to_string(),
+            friendship_id: "f-1".to_string(),
+            title: "Akşam yürüyüşü".to_string(),
+            item_type: SHARED_ITEM_TYPE_ROUTINE.to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        social.shared_completions.push(SharedCompletionRecord {
+            id: "c1".to_string(),
+            item_id: "s-task".to_string(),
+            user_id: partner.to_string(),
+            completion_date: SHARED_TASK_SENTINEL_DATE.to_string(),
+        });
+        social.shared_completions.push(SharedCompletionRecord {
+            id: "c2".to_string(),
+            item_id: "s-routine".to_string(),
+            user_id: partner.to_string(),
+            completion_date: "2026-12-10".to_string(),
+        });
+        social.shared_completions.push(SharedCompletionRecord {
+            id: "c3".to_string(),
+            item_id: "s-routine".to_string(),
+            user_id: me.to_string(),
+            completion_date: "2026-12-11".to_string(),
+        });
+
+        let tasks = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-11");
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].my_completed);
+        assert!(tasks[0].partner_completed);
+        assert_eq!(tasks[0].partner_initial, "D");
+
+        let routines = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_ROUTINE, "2026-12-11");
+        assert_eq!(routines.len(), 1);
+        assert!(routines[0].my_completed);
+        assert!(!routines[0].partner_completed);
+
+        let now_checked = toggle_local_shared_completion(
+            &mut social.shared_completions,
+            "s-task",
+            me,
+            SHARED_TASK_SENTINEL_DATE,
+        );
+        assert!(now_checked);
+        let tasks_after = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-11");
+        assert!(tasks_after[0].my_completed);
+        assert!(tasks_after[0].partner_completed);
+
+        let now_unchecked = toggle_local_shared_completion(
+            &mut social.shared_completions,
+            "s-task",
+            me,
+            SHARED_TASK_SENTINEL_DATE,
+        );
+        assert!(!now_unchecked);
+        let tasks_final = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-11");
+        assert!(!tasks_final[0].my_completed);
+        assert!(tasks_final[0].partner_completed);
     }
 }

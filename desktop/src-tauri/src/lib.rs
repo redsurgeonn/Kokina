@@ -11,20 +11,23 @@ pub mod win_widget;
 
 use crate::domain::{
     build_scientific_feedback, eval_meta_key, evaluate_habit_graduation, execute_day_rollover,
-    log_meta_key, merge_sync_payloads, now_millis, score_for_log, should_ask_difficulty,
-    task_meta_key, today_date_key,
+    log_meta_key, merge_sync_payloads, now_millis, score_for_log, shared_completion_date_for,
+    should_ask_difficulty, task_meta_key, today_date_key, toggle_local_shared_completion,
 };
 use crate::models::{
-    ActionFeedbackResponse, ActiveFocusSession, DesktopLocalState, FocusPhase, FocusPreferences,
-    HabitTrackingMode, KokinaSyncPayload, LogStatus, PendingEvaluationItem, RoutineReminderConfig,
-    SkipReason, SupabaseConfig, SupabaseSyncEnvelope, TaskDto, TaskLogDto, TaskType, ThemeMode,
-    WidgetLayerMode,
+    ActionFeedbackResponse, ActiveFocusSession, AuthSignUpResponse, DesktopLocalState, FocusPhase,
+    FocusPreferences, HabitTrackingMode, KokinaSyncPayload, LogStatus, PendingEvaluationItem,
+    RoutineReminderConfig, SkipReason, SocialCacheState, SupabaseConfig, SupabaseSyncEnvelope,
+    TaskDto, TaskLogDto, TaskType, ThemeMode, WidgetLayerMode,
 };
 use crate::native_widgets::{NativeWidgetAction, NativeWidgetKind, NativeWidgetManager};
 use crate::popover_lifecycle::{
     PopoverIdleTracker, POPOVER_IDLE_DESTROY_MS, POPOVER_IDLE_DESTROY_SECS,
 };
-use crate::supabase::{normalize_supabase_root_url, to_realtime_ws_url, SupabaseRestClient};
+use crate::supabase::{
+    normalize_supabase_root_url, to_realtime_ws_url, SignUpOutcome, SupabaseAuthSession,
+    SupabaseRestClient,
+};
 use crate::sync::{FetchOutcome, GitHubGistClient};
 use crate::updater::check_github_release;
 use chrono::{Local, Timelike, Utc};
@@ -1425,8 +1428,200 @@ fn open_popover_from_widget(app: AppHandle) {
     toggle_popover(&app, true);
 }
 
+async fn refresh_social_state(app: &AppHandle, runtime: &AppRuntime) -> Result<(), String> {
+    let Some(cfg) = ensure_fresh_supabase_config(app, runtime).await else {
+        return Err("Oturum açık değil.".to_string());
+    };
+
+    let own_profile = runtime
+        .supabase_client
+        .fetch_own_profile(&cfg.project_url, &cfg.publishable_key, &cfg.access_token, &cfg.user_id)
+        .await
+        .ok()
+        .flatten();
+
+    let friendships = runtime
+        .supabase_client
+        .fetch_friendships(&cfg.project_url, &cfg.publishable_key, &cfg.access_token)
+        .await;
+    let shared_items = runtime
+        .supabase_client
+        .fetch_shared_items(&cfg.project_url, &cfg.publishable_key, &cfg.access_token)
+        .await;
+    let shared_completions = runtime
+        .supabase_client
+        .fetch_shared_completions(&cfg.project_url, &cfg.publishable_key, &cfg.access_token)
+        .await;
+
+    let (prev_social, uid) = {
+        let s = runtime.state.lock().unwrap();
+        (s.social.clone(), cfg.user_id.clone())
+    };
+
+    let friendships_val = friendships.unwrap_or(prev_social.friendships);
+    let items_val = shared_items.unwrap_or(prev_social.shared_items);
+    let completions_val = shared_completions.unwrap_or(prev_social.shared_completions);
+
+    let mut related_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    related_ids.insert(uid.clone());
+    for f in &friendships_val {
+        if !f.requester_id.is_empty() {
+            related_ids.insert(f.requester_id.clone());
+        }
+        if !f.addressee_id.is_empty() {
+            related_ids.insert(f.addressee_id.clone());
+        }
+    }
+    for it in &items_val {
+        if !it.owner_id.is_empty() {
+            related_ids.insert(it.owner_id.clone());
+        }
+        if !it.partner_id.is_empty() {
+            related_ids.insert(it.partner_id.clone());
+        }
+    }
+    let id_vec: Vec<String> = related_ids.into_iter().collect();
+    let fetched_profiles = runtime
+        .supabase_client
+        .fetch_profiles_by_ids(&cfg.project_url, &cfg.publishable_key, &cfg.access_token, &id_vec)
+        .await
+        .unwrap_or_default();
+
+    let mut profiles_by_id = prev_social.profiles_by_id;
+    if let Some(ref p) = own_profile {
+        if !p.id.is_empty() {
+            profiles_by_id.insert(p.id.clone(), p.clone());
+        }
+    }
+    for p in fetched_profiles {
+        if !p.id.is_empty() {
+            profiles_by_id.insert(p.id.clone(), p);
+        }
+    }
+
+    let my_profile = own_profile
+        .or_else(|| profiles_by_id.get(&uid).cloned())
+        .or(prev_social.my_profile);
+
+    {
+        let mut s = runtime.state.lock().unwrap();
+        s.social = SocialCacheState {
+            my_profile,
+            profiles_by_id,
+            friendships: friendships_val,
+            shared_items: items_val,
+            shared_completions: completions_val,
+            last_synced_at_millis: now_millis(),
+        };
+    }
+    runtime.persist_and_broadcast(app, false);
+    Ok(())
+}
+
+async fn finalize_authenticated_session(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    session: SupabaseAuthSession,
+) -> Result<String, String> {
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    {
+        let mut s = runtime.state.lock().unwrap();
+        let device_id = ensure_device_id(&mut s);
+        s.supabase_config = SupabaseConfig {
+            project_url: normalized,
+            publishable_key: publishable_key.to_string(),
+            email: session.email,
+            access_token: session.access_token,
+            refresh_token: session.refresh_token,
+            access_token_expires_at_millis: session.expires_at_millis,
+            user_id: session.user_id,
+            device_id,
+            last_synced_at_millis: 0,
+            last_sync_status: "Giriş başarılı, yerel verilerin korunarak eşitleniyor...".to_string(),
+        };
+    }
+    runtime.persist_and_broadcast(app, false);
+    runtime.realtime_wake.notify_one();
+    let sync_msg = perform_supabase_sync(app, runtime, false).await?;
+    let _ = refresh_social_state(app, runtime).await;
+    Ok(sync_msg)
+}
+
+async fn toggle_shared_completion_internal(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    item_id: String,
+    item_type: String,
+) -> Result<DesktopLocalState, String> {
+    let Some(cfg) = ensure_fresh_supabase_config(app, runtime).await else {
+        return Err("Oturum açık değil.".to_string());
+    };
+    let date_key = shared_completion_date_for(&item_type, &today_date_key());
+
+    let (prev_completions, is_now_completed) = {
+        let mut s = runtime.state.lock().unwrap();
+        let prev = s.social.shared_completions.clone();
+        let now_checked = toggle_local_shared_completion(
+            &mut s.social.shared_completions,
+            &item_id,
+            &cfg.user_id,
+            &date_key,
+        );
+        (prev, now_checked)
+    };
+    let optimistic_state = runtime.persist_and_broadcast(app, false);
+
+    let push_res = if is_now_completed {
+        runtime
+            .supabase_client
+            .insert_shared_completion(
+                &cfg.project_url,
+                &cfg.publishable_key,
+                &cfg.access_token,
+                &item_id,
+                &cfg.user_id,
+                &date_key,
+            )
+            .await
+    } else {
+        runtime
+            .supabase_client
+            .delete_shared_completion(
+                &cfg.project_url,
+                &cfg.publishable_key,
+                &cfg.access_token,
+                &item_id,
+                &cfg.user_id,
+                &date_key,
+            )
+            .await
+    };
+
+    if let Err(err) = push_res {
+        {
+            let mut s = runtime.state.lock().unwrap();
+            s.social.shared_completions = prev_completions;
+        }
+        runtime.persist_and_broadcast(app, false);
+        return Err(err);
+    }
+
+    Ok(optimistic_state)
+}
+
 #[tauri::command]
 async fn connect_supabase_and_sync(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    email: String,
+    password: String,
+) -> Result<String, String> {
+    auth_sign_in(app, runtime, email, password).await
+}
+
+#[tauri::command]
+async fn auth_sign_in(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
     email: String,
@@ -1443,29 +1638,86 @@ async fn connect_supabase_and_sync(
         .sign_in_with_password(&normalized, publishable_key, &email, &password)
         .await?;
 
-    {
-        let mut s = runtime.state.lock().unwrap();
-        let device_id = ensure_device_id(&mut s);
-        s.supabase_config = SupabaseConfig {
-            project_url: normalized,
-            publishable_key: publishable_key.to_string(),
-            email: session.email,
-            access_token: session.access_token,
-            refresh_token: session.refresh_token,
-            access_token_expires_at_millis: session.expires_at_millis,
-            user_id: session.user_id,
-            device_id,
-            last_synced_at_millis: 0,
-            last_sync_status: "Giriş başarılı, eşitleniyor...".to_string(),
-        };
+    finalize_authenticated_session(&app, &runtime, session).await
+}
+
+#[tauri::command]
+async fn auth_sign_up(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    display_name: String,
+    email: String,
+    password: String,
+) -> Result<AuthSignUpResponse, String> {
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    if display_name.trim().is_empty() || email.trim().is_empty() || password.len() < 6 {
+        return Err("Ad, e-posta ve en az 6 karakterlik şifre gereklidir.".to_string());
     }
-    runtime.persist_and_broadcast(&app, false);
-    runtime.realtime_wake.notify_one();
-    perform_supabase_sync(&app, &runtime, false).await
+
+    let outcome = runtime
+        .supabase_client
+        .sign_up_with_email(&normalized, publishable_key, &display_name, &email, &password)
+        .await?;
+
+    match outcome {
+        SignUpOutcome::Authenticated(session) => {
+            let email_out = session.email.clone();
+            let msg = finalize_authenticated_session(&app, &runtime, session).await?;
+            Ok(AuthSignUpResponse {
+                status: "authenticated".to_string(),
+                email: email_out,
+                message: msg,
+            })
+        }
+        SignUpOutcome::OtpPending(pending_email) => Ok(AuthSignUpResponse {
+            status: "otp_pending".to_string(),
+            email: pending_email,
+            message: "E-postana 6 haneli doğrulama kodu gönderildi.".to_string(),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn auth_verify_otp(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    email: String,
+    token: String,
+) -> Result<String, String> {
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    let session = runtime
+        .supabase_client
+        .verify_sign_up_otp(&normalized, publishable_key, &email, &token)
+        .await?;
+    finalize_authenticated_session(&app, &runtime, session).await
+}
+
+#[tauri::command]
+async fn auth_resend_otp(
+    runtime: State<'_, AppRuntime>,
+    email: String,
+) -> Result<String, String> {
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    runtime
+        .supabase_client
+        .resend_sign_up_otp(&normalized, publishable_key, &email)
+        .await?;
+    Ok("6 haneli doğrulama kodu tekrar gönderildi.".to_string())
 }
 
 #[tauri::command]
 fn sign_out_supabase(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+) -> DesktopLocalState {
+    auth_sign_out(app, runtime)
+}
+
+#[tauri::command]
+fn auth_sign_out(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
 ) -> DesktopLocalState {
@@ -1476,9 +1728,158 @@ fn sign_out_supabase(
             device_id,
             ..Default::default()
         };
+        s.social = SocialCacheState::default();
         s.realtime_connected = false;
     }
     runtime.persist_and_broadcast(&app, false)
+}
+
+#[tauri::command]
+async fn add_friend_by_code(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    code: String,
+) -> Result<String, String> {
+    let Some(cfg) = ensure_fresh_supabase_config(&app, &runtime).await else {
+        return Err("Önce hesabına giriş yap.".to_string());
+    };
+    let target = runtime
+        .supabase_client
+        .lookup_profile_by_code(&cfg.project_url, &cfg.publishable_key, &cfg.access_token, &code)
+        .await?
+        .ok_or_else(|| "Bu Kokina Koduna ait kullanıcı bulunamadı.".to_string())?;
+
+    if target.id == cfg.user_id {
+        return Err("Kendi Kokina Kodunu ekleyemezsin.".to_string());
+    }
+
+    runtime
+        .supabase_client
+        .send_friend_request(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &cfg.user_id,
+            &target.id,
+        )
+        .await?;
+    let _ = refresh_social_state(&app, &runtime).await;
+    let label = if target.display_name.is_empty() {
+        target.friend_code
+    } else {
+        target.display_name
+    };
+    Ok(format!("{label} kişisine arkadaşlık isteği gönderildi."))
+}
+
+#[tauri::command]
+async fn respond_friend_request(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    friendship_id: String,
+    accept: bool,
+) -> Result<DesktopLocalState, String> {
+    let Some(cfg) = ensure_fresh_supabase_config(&app, &runtime).await else {
+        return Err("Oturum açık değil.".to_string());
+    };
+    if accept {
+        runtime
+            .supabase_client
+            .accept_friend_request(
+                &cfg.project_url,
+                &cfg.publishable_key,
+                &cfg.access_token,
+                &friendship_id,
+            )
+            .await?;
+    } else {
+        runtime
+            .supabase_client
+            .delete_friendship(
+                &cfg.project_url,
+                &cfg.publishable_key,
+                &cfg.access_token,
+                &friendship_id,
+            )
+            .await?;
+    }
+    let _ = refresh_social_state(&app, &runtime).await;
+    Ok(runtime.state.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn remove_friend(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    friendship_id: String,
+) -> Result<DesktopLocalState, String> {
+    respond_friend_request(app, runtime, friendship_id, false).await
+}
+
+#[tauri::command]
+async fn create_shared_item(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    title: String,
+    item_type: String,
+    partner_id: String,
+    friendship_id: Option<String>,
+) -> Result<DesktopLocalState, String> {
+    let cleaned = title.trim().to_string();
+    if cleaned.is_empty() {
+        return Err("Başlık boş olamaz.".to_string());
+    }
+    let Some(cfg) = ensure_fresh_supabase_config(&app, &runtime).await else {
+        return Err("Ortak öğe eklemek için giriş yap.".to_string());
+    };
+    let fid = friendship_id.unwrap_or_default();
+    runtime
+        .supabase_client
+        .create_shared_item(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &cfg.user_id,
+            &partner_id,
+            &fid,
+            &cleaned,
+            &item_type,
+        )
+        .await?;
+    let _ = refresh_social_state(&app, &runtime).await;
+    Ok(runtime.state.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn toggle_shared_completion(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    item_id: String,
+    item_type: String,
+) -> Result<DesktopLocalState, String> {
+    toggle_shared_completion_internal(&app, &runtime, item_id, item_type).await
+}
+
+#[tauri::command]
+async fn delete_shared_item(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    item_id: String,
+) -> Result<DesktopLocalState, String> {
+    let Some(cfg) = ensure_fresh_supabase_config(&app, &runtime).await else {
+        return Err("Oturum açık değil.".to_string());
+    };
+    runtime
+        .supabase_client
+        .delete_shared_item(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &item_id,
+        )
+        .await?;
+    let _ = refresh_social_state(&app, &runtime).await;
+    Ok(runtime.state.lock().unwrap().clone())
 }
 
 #[tauri::command]
@@ -1493,7 +1894,9 @@ async fn sync_primary_now(
         .supabase_config
         .is_authenticated();
     if has_supabase {
-        perform_supabase_sync(&app, &runtime, false).await
+        let msg = perform_supabase_sync(&app, &runtime, false).await?;
+        let _ = refresh_social_state(&app, &runtime).await;
+        Ok(msg)
     } else {
         perform_sync_now(&app, &runtime, false, false).await
     }
@@ -1693,9 +2096,35 @@ fn spawn_background_loops(app: AppHandle) {
                     });
                     let _ = write.send(Message::Text(join_payload.to_string())).await;
 
+                    let join_social = json!({
+                        "topic": "realtime:public:kokina_social",
+                        "event": "phx_join",
+                        "payload": {
+                            "config": {
+                                "broadcast": { "self": false },
+                                "presence": { "key": "" },
+                                "postgres_changes": [
+                                    { "event": "*", "schema": "public", "table": "friendships" },
+                                    { "event": "*", "schema": "public", "table": "shared_items" },
+                                    { "event": "*", "schema": "public", "table": "shared_completions" }
+                                ]
+                            },
+                            "access_token": cfg.access_token
+                        },
+                        "ref": "2"
+                    });
+                    let _ = write.send(Message::Text(join_social.to_string())).await;
+
+                    // İlk bağlantıda sosyal veriyi anında tazele (main-popover kapalı olsa bile widget güncellenir)
+                    let app_init_social = app_rt.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let rt_inner = app_init_social.state::<AppRuntime>();
+                        let _ = refresh_social_state(&app_init_social, &rt_inner).await;
+                    });
+
                     let mut hb = tokio::time::interval(std::time::Duration::from_secs(25));
                     hb.tick().await;
-                    let mut ref_num: u64 = 2;
+                    let mut ref_num: u64 = 3;
 
                     loop {
                         tokio::select! {
@@ -1716,10 +2145,14 @@ fn spawn_background_loops(app: AppHandle) {
                                     Some(Ok(Message::Text(txt))) => {
                                         if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                                             if v.get("event").and_then(|e| e.as_str()) == Some("postgres_changes") {
-                                                if let Some(rec) = v.get("payload")
-                                                    .and_then(|p| p.get("data"))
-                                                    .and_then(|d| d.get("record"))
-                                                {
+                                                let data_obj = v.get("payload").and_then(|p| p.get("data"));
+                                                let table_name = data_obj
+                                                    .and_then(|d| d.get("table"))
+                                                    .and_then(|t| t.as_str())
+                                                    .unwrap_or_default();
+                                                if matches!(table_name, "friendships" | "shared_items" | "shared_completions") {
+                                                    let _ = refresh_social_state(&app_rt, &runtime).await;
+                                                } else if let Some(rec) = data_obj.and_then(|d| d.get("record")) {
                                                     if let Ok(env) = serde_json::from_value::<SupabaseSyncEnvelope>(rec.clone()) {
                                                         if env.device_id != local_device_id {
                                                             apply_realtime_remote_envelope(&app_rt, &runtime, env).await;
@@ -2073,6 +2506,19 @@ pub fn run() {
                             let rt = app_h.state::<AppRuntime>();
                             let _ = toggle_widget_task_internal(&app_h, &rt, task_id);
                         }
+                        NativeWidgetAction::ToggleSharedItem(item_id, item_type) => {
+                            let app_async = app_h.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let rt = app_async.state::<AppRuntime>();
+                                let _ = toggle_shared_completion_internal(
+                                    &app_async,
+                                    &rt,
+                                    item_id,
+                                    item_type,
+                                )
+                                .await;
+                            });
+                        }
                         NativeWidgetAction::ToggleLock(kind) => {
                             let rt = app_h.state::<AppRuntime>();
                             {
@@ -2146,6 +2592,17 @@ pub fn run() {
             open_popover_from_widget,
             connect_supabase_and_sync,
             sign_out_supabase,
+            auth_sign_up,
+            auth_verify_otp,
+            auth_resend_otp,
+            auth_sign_in,
+            auth_sign_out,
+            add_friend_by_code,
+            respond_friend_request,
+            remove_friend,
+            create_shared_item,
+            toggle_shared_completion,
+            delete_shared_item,
             sync_primary_now,
             check_updates_now,
             open_external_url,

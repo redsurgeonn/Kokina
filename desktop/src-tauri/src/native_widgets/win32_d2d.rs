@@ -28,7 +28,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP,
 };
@@ -256,6 +257,7 @@ struct D2DRenderer {
     title_format: Option<IDWriteTextFormat>,
     row_format: Option<IDWriteTextFormat>,
     badge_format: Option<IDWriteTextFormat>,
+    partner_format: Option<IDWriteTextFormat>,
     empty_format: Option<IDWriteTextFormat>,
 }
 
@@ -297,6 +299,12 @@ impl D2DRenderer {
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         );
+        let partner_format = Self::make_format(
+            &dwrite_factory,
+            9.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
         let empty_format = Self::make_format(
             &dwrite_factory,
             12.5,
@@ -311,6 +319,7 @@ impl D2DRenderer {
             title_format,
             row_format,
             badge_format,
+            partner_format,
             empty_format,
         }
     }
@@ -715,6 +724,24 @@ impl WidgetWindowState {
             let check_brush = rt.CreateSolidColorBrush(&check_icon_color, None).ok();
             let row_hover_brush = rt.CreateSolidColorBrush(&row_hover_color, None).ok();
             let btn_hover_brush = rt.CreateSolidColorBrush(&btn_hover_color, None).ok();
+            let emerald_fill_color = if is_dark {
+                rgba(46, 184, 114, 0.96)
+            } else {
+                rgba(31, 163, 99, 0.96)
+            };
+            let emerald_on_color = if is_dark {
+                rgba(4, 33, 18, 0.96)
+            } else {
+                rgba(255, 255, 255, 0.98)
+            };
+            let partner_ring_color = if is_dark {
+                rgba(176, 184, 196, 0.42)
+            } else {
+                rgba(82, 93, 107, 0.45)
+            };
+            let emerald_fill_brush = rt.CreateSolidColorBrush(&emerald_fill_color, None).ok();
+            let emerald_on_brush = rt.CreateSolidColorBrush(&emerald_on_color, None).ok();
+            let partner_ring_brush = rt.CreateSolidColorBrush(&partner_ring_color, None).ok();
 
             let card_rect = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -976,8 +1003,44 @@ impl WidgetWindowState {
                         }
                     }
 
-                    // Right-aligned faint score/streak badge
-                    if let (Some(ref fmt), Some(ref mb)) = (&renderer.badge_format, &muted_brush) {
+                    // Right edge: partner badge for shared items OR faint score/streak badge for personal items
+                    if let Some(ref initial) = row.partner_initial {
+                        let cx = w - 23.0;
+                        let r = 8.5;
+                        let ellipse = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: r,
+                            radiusY: r,
+                        };
+                        if row.partner_completed {
+                            if let Some(ref eb) = emerald_fill_brush {
+                                rt.FillEllipse(&ellipse, eb);
+                            }
+                        } else if let Some(ref rb) = partner_ring_brush {
+                            rt.DrawEllipse(&ellipse, rb, 1.25, None);
+                        }
+                        let letter_brush = if row.partner_completed {
+                            &emerald_on_brush
+                        } else {
+                            &muted_brush
+                        };
+                        if let (Some(ref fmt), Some(ref lb)) = (&renderer.partner_format, letter_brush) {
+                            let wide: Vec<u16> = initial.encode_utf16().collect();
+                            rt.DrawText(
+                                &wide,
+                                fmt,
+                                &D2D_RECT_F {
+                                    left: cx - r,
+                                    top: cy - r,
+                                    right: cx + r,
+                                    bottom: cy + r,
+                                },
+                                lb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    } else if let (Some(ref fmt), Some(ref mb)) = (&renderer.badge_format, &muted_brush) {
                         let wide: Vec<u16> = row.badge_text.encode_utf16().collect();
                         rt.DrawText(
                             &wide,
@@ -1167,7 +1230,18 @@ impl WidgetWindowState {
             HoverTarget::Row(idx) => {
                 if let Some(row) = snap.rows.get(idx) {
                     if x_dip <= 36.0 {
-                        (self.on_action)(NativeWidgetAction::ToggleTask(row.task_id));
+                        if let Some(ref shared_id) = row.shared_item_id {
+                            let stype = row
+                                .shared_item_type
+                                .clone()
+                                .unwrap_or_else(|| "task".to_string());
+                            (self.on_action)(NativeWidgetAction::ToggleSharedItem(
+                                shared_id.clone(),
+                                stype,
+                            ));
+                        } else {
+                            (self.on_action)(NativeWidgetAction::ToggleTask(row.task_id));
+                        }
                     } else {
                         (self.on_action)(NativeWidgetAction::OpenPopover);
                     }

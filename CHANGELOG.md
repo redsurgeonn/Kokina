@@ -1,5 +1,15 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.5.3 — 2026-12-11
+Android sürümü (`versionCode = 17`, `versionName = "1.5.3"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Düzeltmeler ve İyileştirmeler
+- **Kafaya Tam Oturan Yılbaşı Beresi (`KokinaMascot`)**: Beyaz pelüş şerit aşağı çekilip kırmızı gövdenin üst ~%22'sini tam saracak şekilde oturtuldu; gövde + yüz çizildikten sonra üst katmanda çizilerek pelüş şerit altında kırmızı boşluk veya ikinci kontur oluşumu giderildi.
+- **Android Kar Yağışı Düzeltmesi**: Aydınlık/karanlık tema kontrastına uyumlu mikro kar taneleri (`1.0.dp`–`1.8.dp`), `edgeFadeAlpha` (`smoothstep`, dış %25 kenar erimesi) ve ~27 FPS döngüsü ile 18–20 sn hareketsizlikte 0 FPS uyku doğrulandı.
+- **Bere Üstü ve Yapraklarda Temiz Kar Birikmesi**: Kış efekti açıkken ~7 sn içinde `snowAccumulation` (`0f → 1f`) ile bere üst dış kavisinde ve iki zümrüt yaprağın üst kenarında (yaprak açısıyla birlikte hareket eden) mat beyaz, önbellekli (`remember` + `.reset()`, 0 GC) ince kar tabakası oluşur. Hareketsizlik uykusunda yağış dururken birikmiş kar statik kalır.
+- **Zarif Savrulma**: Sekme kaydırma hızı veya `TYPE_ACCELEROMETER` sallama darbesiyle `snowAccumulation` yumuşakça azalır, mevcut parçacık havuzundan tanecikler rüzgarla kenarlara savrulup erir ve ardından yeniden birikir.
+- **Birim Testleri**: `edgeFadeAlpha`, `snowAccumulation` büyüme, uyku statikliği ve savrulma/yeniden birikme testleri eklendi.
+
 ## v1.5.2 — 2026-12-11
 Android sürümü (`versionCode = 16`, `versionName = "1.5.2"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

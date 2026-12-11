@@ -55,6 +55,32 @@ class WinterSnowEngineTest {
     }
 
     @Test
+    fun `snow accumulation grows over 7s, stays static on sleep, and scatters then regrows`() {
+        val engine = WinterSnowEngine(random = Random(7))
+        engine.wake()
+        assertEquals(0f, engine.snowAccumulation, 0.0001f)
+
+        // ~7.5 sn içinde 1f seviyesine ulaşır
+        repeat(150) { engine.step(0.05f) }
+        assertEquals(1f, engine.snowAccumulation, 0.001f)
+
+        // 18-20 sn hareketsizlikte yağış uykuya geçer ama birikmiş kar statik kalır
+        repeat(300) { engine.step(0.05f) }
+        assertFalse(engine.isAnimating)
+        assertEquals(0f, engine.globalAlpha, 0.0001f)
+        assertEquals(1f, engine.snowAccumulation, 0.001f)
+
+        // Rüzgar/sallama savrulması birikimi yumuşakça azaltır, ardından tekrar birikir
+        engine.scatter(impulse = 0.85f, amount = 0.35f)
+        assertTrue(engine.isAnimating)
+        repeat(12) { engine.step(0.05f) }
+        assertTrue(engine.snowAccumulation < 0.8f)
+
+        repeat(100) { engine.step(0.05f) }
+        assertTrue(engine.snowAccumulation > 0.95f)
+    }
+
+    @Test
     fun `pompom follows tilt with spring lag and swipe impulse swings then settles`() {
         val p = PomPomPhysics()
         p.step(0.016f, gravityTargetDeg = 20f)

@@ -42,11 +42,15 @@ class WinterSnowEngine(
         private set
     var globalAlpha: Float = 0f
         private set
+    var snowAccumulation: Float = 0f
+        private set
     var isSleeping: Boolean = true
         private set
 
     private var elapsedSec = 0f
     private var inactivitySec = 0f
+    private var pendingDrain = 0f
+    private var scatterCursor = 0
 
     val isAnimating: Boolean
         get() = !isSleeping
@@ -60,7 +64,7 @@ class WinterSnowEngine(
             u[i] = 0.06f + random.nextFloat() * 0.88f
             v[i] = random.nextFloat()
             fallSpeed[i] = 0.10f + random.nextFloat() * 0.08f
-            radiusDp[i] = 1.2f + random.nextFloat() * 1.0f
+            radiusDp[i] = 1.0f + random.nextFloat() * 0.8f
             swayPhase[i] = random.nextFloat() * 6.2831855f
             swayFreq[i] = 1.2f + random.nextFloat() * 1.0f
             swayAmp[i] = 0.025f + random.nextFloat() * 0.03f
@@ -77,10 +81,30 @@ class WinterSnowEngine(
         wake()
     }
 
+    /**
+     * Bere ve yaprak üzerindeki kar birikimini rüzgarla yumuşakça azaltır;
+     * mevcut parçacık havuzundan birkaç tanecik bere/yaprak kenarlarından savrulup kenarda erir.
+     */
+    fun scatter(impulse: Float, amount: Float = 0.30f) {
+        applyWind(impulse)
+        if (snowAccumulation > 0.01f && amount > 0f) {
+            pendingDrain = (pendingDrain + amount).coerceAtMost(snowAccumulation)
+            val burstCount = minOf(4, maxParticles)
+            repeat(burstCount) {
+                val idx = scatterCursor % maxParticles
+                scatterCursor += 1
+                u[idx] = 0.30f + random.nextFloat() * 0.40f
+                v[idx] = 0.24f + random.nextFloat() * 0.44f
+            }
+        }
+    }
+
     fun reset() {
         inactivitySec = 0f
         isSleeping = true
         globalAlpha = 0f
+        snowAccumulation = 0f
+        pendingDrain = 0f
         windVx = 0f
         elapsedSec = 0f
         initParticles()
@@ -103,6 +127,15 @@ class WinterSnowEngine(
             1f - smoothstep01((inactivitySec - fadeStart) / idleFadeDurationSec)
         } else {
             (globalAlpha + dt * 2.5f).coerceAtMost(1f)
+        }
+
+        if (pendingDrain > 0f) {
+            val drainStep = minOf(pendingDrain, dt * 1.15f)
+            snowAccumulation = (snowAccumulation - drainStep).coerceAtLeast(0f)
+            pendingDrain -= drainStep
+        } else if (inactivitySec < fadeStart) {
+            // ~7 sn içinde 0f -> 1f yumuşak kar birikimi
+            snowAccumulation = (snowAccumulation + dt / 7.0f).coerceAtMost(1f)
         }
 
         windVx *= (1f - (3.2f * dt).coerceAtMost(1f))

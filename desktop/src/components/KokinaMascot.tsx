@@ -36,9 +36,9 @@ function edgeFadeAlpha(u: number, v: number, margin = 0.25): number {
 }
 
 /**
- * Kokina v1.5.2 maskotu: sıfır React re-render'lı, 0-FPS uyku korumalı requestAnimationFrame
- * göz kırpma, 360° göz dönmesi, sekme kaydırma fiziği, hareketli ponponlu yılbaşı beresi
- * ve görünmez kenardan eriyen mikro kar alanı.
+ * Kokina v1.5.3 maskotu: sıfır React re-render'lı, 0-FPS uyku korumalı requestAnimationFrame
+ * göz kırpma, 360° göz dönmesi, sekme kaydırma fiziği, kafaya tam oturan hareketli ponponlu yılbaşı beresi,
+ * bere/yaprak üzerinde temiz kar birikmesi ve görünmez kenardan eriyen mikro kar alanı.
  */
 export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   mood,
@@ -62,6 +62,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   const rightPupilGroupRef = useRef<SVGGElement | null>(null);
   const leftBlinkRef = useRef<SVGRectElement | null>(null);
   const rightBlinkRef = useRef<SVGRectElement | null>(null);
+  const beanieSnowRef = useRef<SVGPathElement | null>(null);
+  const leftLeafSnowRef = useRef<SVGPathElement | null>(null);
+  const rightLeafSnowRef = useRef<SVGPathElement | null>(null);
   const particleRefs = useRef<(SVGCircleElement | null)[]>([]);
 
   const spinStartRef = useRef<number | null>(null);
@@ -91,6 +94,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
     elapsedSec: 0,
     globalAlpha: 0,
     windVx: 0,
+    snowAccum: 0,
+    pendingDrain: 0,
+    scatterCursor: 0,
     u: new Float32Array(MAX_SNOW_PARTICLES),
     v: new Float32Array(MAX_SNOW_PARTICLES),
     fallSpeed: new Float32Array(MAX_SNOW_PARTICLES),
@@ -138,7 +144,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         sn.u[i] = 0.06 + Math.random() * 0.88;
         sn.v[i] = Math.random();
         sn.fallSpeed[i] = 0.10 + Math.random() * 0.08;
-        sn.rad[i] = (1.2 + Math.random() * 1.0) * pxToViewBox;
+        sn.rad[i] = (0.55 + Math.random() * 0.35) * pxToViewBox;
         sn.swayPhase[i] = Math.random() * Math.PI * 2;
         sn.swayFreq[i] = 1.2 + Math.random() * 1.0;
         sn.swayAmp[i] = 0.025 + Math.random() * 0.03;
@@ -164,6 +170,23 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       return [nextPos, nextVel] as const;
     };
 
+    const scatterSnow = (wind: number, amount = 0.30) => {
+      const sn = snowRef.current;
+      sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + wind));
+      sn.inactivitySec = 0;
+      sn.sleeping = false;
+      if (sn.snowAccum > 0.01 && amount > 0) {
+        sn.pendingDrain = Math.min(sn.snowAccum, sn.pendingDrain + amount);
+        const burst = Math.min(4, MAX_SNOW_PARTICLES);
+        for (let k = 0; k < burst; k++) {
+          const idx = sn.scatterCursor % MAX_SNOW_PARTICLES;
+          sn.scatterCursor += 1;
+          sn.u[idx] = 0.30 + Math.random() * 0.40;
+          sn.v[idx] = 0.24 + Math.random() * 0.44;
+        }
+      }
+    };
+
     const applySnowDom = () => {
       const sn = snowRef.current;
       const show = snowEnabled && !paused && !document.hidden && sn.globalAlpha > 0.005;
@@ -183,6 +206,50 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           el.setAttribute("visibility", "visible");
         } else {
           el.setAttribute("visibility", "hidden");
+        }
+      }
+
+      const acc = snowEnabled && !paused && !document.hidden ? sn.snowAccum : 0;
+      const showAcc = acc > 0.01;
+      const accAlpha = showAcc ? (0.35 + 0.65 * acc).toFixed(3) : "0";
+
+      if (beanieSnowRef.current) {
+        if (showAcc && effectiveMood !== "ROTTEN") {
+          const t = 0.8 + 3.2 * acc;
+          beanieSnowRef.current.setAttribute(
+            "d",
+            `M 19.5 8.5 C 26 -3.5 51 -11.5 74.5 -0.5 Q 84 3.5 87.5 9 Q 84 ${(3.5 - t * 0.7).toFixed(2)} 74.5 ${(-0.5 - t * 0.9).toFixed(2)} C 51 ${(-11.5 - t * 1.15).toFixed(2)} 26 ${(-3.5 - t).toFixed(2)} 19.5 8.5 Z`
+          );
+          beanieSnowRef.current.setAttribute("fill-opacity", accAlpha);
+          beanieSnowRef.current.setAttribute("visibility", "visible");
+        } else {
+          beanieSnowRef.current.setAttribute("visibility", "hidden");
+        }
+      }
+
+      const lt = 0.6 + 2.1 * acc;
+      if (leftLeafSnowRef.current) {
+        if (showAcc) {
+          leftLeafSnowRef.current.setAttribute(
+            "d",
+            `M 48 81.1 L 40 75.5 L 36 79.5 L 27 76.5 L 25 81 L 17.5 83.5 Q 25 ${(79.5 - lt).toFixed(2)} 27 ${(76.5 - lt).toFixed(2)} L 36 ${(79.5 - lt * 0.85).toFixed(2)} L 40 ${(75.5 - lt).toFixed(2)} Q 44.5 ${(77.5 - lt * 0.6).toFixed(2)} 48 81.1 Z`
+          );
+          leftLeafSnowRef.current.setAttribute("fill-opacity", accAlpha);
+          leftLeafSnowRef.current.setAttribute("visibility", "visible");
+        } else {
+          leftLeafSnowRef.current.setAttribute("visibility", "hidden");
+        }
+      }
+      if (rightLeafSnowRef.current) {
+        if (showAcc) {
+          rightLeafSnowRef.current.setAttribute(
+            "d",
+            `M 52 81.1 L 60 75.5 L 64 79.5 L 73 76.5 L 75 81 L 82.5 83.5 Q 75 ${(79.5 - lt).toFixed(2)} 73 ${(76.5 - lt).toFixed(2)} L 64 ${(79.5 - lt * 0.85).toFixed(2)} L 60 ${(75.5 - lt).toFixed(2)} Q 55.5 ${(77.5 - lt * 0.6).toFixed(2)} 52 81.1 Z`
+          );
+          rightLeafSnowRef.current.setAttribute("fill-opacity", accAlpha);
+          rightLeafSnowRef.current.setAttribute("visibility", "visible");
+        } else {
+          rightLeafSnowRef.current.setAttribute("visibility", "hidden");
         }
       }
     };
@@ -261,9 +328,13 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       const sn = snowRef.current;
       if (snowEnabled && Math.abs(swipeDelta / dt) > 0.4) {
         const swipeSpeed = Math.max(-3, Math.min(3, -swipeDelta / dt));
-        sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + swipeSpeed * 0.28));
-        sn.inactivitySec = 0;
-        sn.sleeping = false;
+        if (Math.abs(swipeDelta / dt) > 1.2 && sn.snowAccum > 0.08) {
+          scatterSnow(swipeSpeed * 0.28, 0.24);
+        } else {
+          sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + swipeSpeed * 0.28));
+          sn.inactivitySec = 0;
+          sn.sleeping = false;
+        }
         p.pomPomVel = Math.max(-220, Math.min(220, p.pomPomVel + Math.max(-140, Math.min(140, -swipeDelta * 260))));
       }
 
@@ -317,6 +388,14 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
             sn.inactivitySec >= fadeStart
               ? 1 - smoothstep01((sn.inactivitySec - fadeStart) / IDLE_FADE_SEC)
               : Math.min(1, sn.globalAlpha + dt * 2.5);
+
+          if (sn.pendingDrain > 0) {
+            const drainStep = Math.min(sn.pendingDrain, dt * 1.15);
+            sn.snowAccum = Math.max(0, sn.snowAccum - drainStep);
+            sn.pendingDrain -= drainStep;
+          } else if (sn.inactivitySec < fadeStart) {
+            sn.snowAccum = Math.min(1, sn.snowAccum + dt / 7.0);
+          }
 
           sn.windVx *= 1 - Math.min(1, 3.2 * dt);
           if (Math.abs(sn.windVx) < 0.005) sn.windVx = 0;
@@ -378,12 +457,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
     };
 
     const triggerImpulse = (wind: number, pomVel: number) => {
-      const sn = snowRef.current;
       const p = physRef.current;
       if (snowEnabled && !paused && !document.hidden) {
-        sn.windVx = Math.max(-1.25, Math.min(1.25, sn.windVx + wind));
-        sn.inactivitySec = 0;
-        sn.sleeping = false;
+        scatterSnow(wind, 0.30);
         p.pomPomVel = Math.max(-220, Math.min(220, p.pomPomVel + pomVel));
         wake();
       }
@@ -414,6 +490,8 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         sn.sleeping = true;
         sn.globalAlpha = 0;
         sn.windVx = 0;
+        sn.snowAccum = 0;
+        sn.pendingDrain = 0;
       }
 
       applyDom(0, 0, 0, 0, 0, 0);
@@ -478,6 +556,18 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           fill={leafColor}
           transform={isRotten ? "rotate(14 50 84)" : undefined}
           points="50,82.5 60,75.5 64,79.5 73,76.5 75,81 84,84 75,87 73,91.5 64,88.5 60,92.5 50,85.5"
+        />
+        <path
+          ref={leftLeafSnowRef}
+          fill="#FFFFFF"
+          transform={isRotten ? "rotate(-14 50 84)" : undefined}
+          visibility="hidden"
+        />
+        <path
+          ref={rightLeafSnowRef}
+          fill="#FFFFFF"
+          transform={isRotten ? "rotate(14 50 84)" : undefined}
+          visibility="hidden"
         />
       </g>
 
@@ -571,23 +661,24 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         {snowEnabled && !isRotten && (
           <g transform="rotate(12 50 42)">
             <path
-              d="M 17.8 21.9 C 15 0 50 -14 76 -1 Q 90 5 90 14 C 88 18 84 20 82.2 21.9 Z"
+              d="M 16.5 20.5 C 17 -1 50 -13 75 -1 Q 89 5 89 13.5 C 87.5 17.5 85 19.5 83.5 20.5 Q 50 10.5 16.5 20.5 Z"
               fill="#E11D2E"
             />
             <path
-              d="M 70 -2 Q 88 4 89.5 14 C 88 18 84 20 82.2 21.9 Q 84 8 70 -2 Z"
+              d="M 70 -2 Q 87.5 4 88.8 13.5 C 87.5 17.5 85 19.5 83.5 20.5 Q 83 8 70 -2 Z"
               fill="#B91C1C"
             />
             <path
-              d="M 17.8 21.9 C 15 0 50 -14 76 -1 Q 90 5 90 14 C 88 18 84 20 82.2 21.9 Z"
+              d="M 16.5 20.5 C 17 -1 50 -13 75 -1 Q 89 5 89 13.5 C 87.5 17.5 85 19.5 83.5 20.5 Q 50 10.5 16.5 20.5 Z"
               fill="none"
               stroke="#14181C"
               strokeWidth={beanieStroke}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+            <path ref={beanieSnowRef} fill="#FFFFFF" visibility="hidden" />
             <path
-              d="M 17.8 21.9 A 38 38 0 0 1 82.2 21.9 L 72.9 27.7 A 27 27 0 0 0 27.1 27.7 Z"
+              d="M 16.5 20.5 Q 50 10.5 83.5 20.5 C 85.8 21.5 86.2 26.2 84.2 27.2 Q 50 18.2 15.8 27.2 C 13.8 26.2 14.2 21.5 16.5 20.5 Z"
               fill="#F6F4EF"
               stroke="#14181C"
               strokeWidth={beanieStroke}

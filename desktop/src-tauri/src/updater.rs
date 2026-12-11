@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 pub const LATEST_RELEASE_URL: &str = "https://github.com/redsurgeonn/Kokina/releases/latest";
-pub const CURRENT_APP_VERSION: &str = "1.5.2";
-pub const UPDATER_USER_AGENT: &str = "Kokina-Desktop/1.5.2";
+pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const UPDATER_USER_AGENT: &str = concat!("Kokina-Desktop/", env!("CARGO_PKG_VERSION"));
 const GITHUB_HOST: &str = "https://github.com";
 const RELEASES_TAG_SEGMENT: &str = "/releases/tag/";
 pub const THROTTLE_MS: i64 = 30 * 60 * 1000;
@@ -97,6 +97,17 @@ pub fn is_newer_version(candidate_tag: &str, current_version: &str) -> bool {
         return false;
     }
     compare_versions(candidate_tag, current_version) == Ordering::Greater
+}
+
+/// Önceki sürümlerden kalan önbellekteki sürüm etiketi mevcut veya daha eskiyse temizler.
+pub fn sanitize_update_cache(cache: &mut UpdateCacheState, current_version: &str) {
+    if !cache.latest_release_tag.is_empty()
+        && !is_newer_version(&cache.latest_release_tag, current_version)
+    {
+        cache.latest_release_tag.clear();
+        cache.latest_release_url.clear();
+        cache.last_notified_release_tag.clear();
+    }
 }
 
 pub struct UpdateCheckOutcome {
@@ -198,6 +209,48 @@ mod tests {
         assert_eq!(compare_versions("v1.2", "1.2.0"), Ordering::Equal);
         assert_eq!(compare_versions("v1.3", "1.3.0"), Ordering::Equal);
         assert!(is_newer_version("v1.4", "1.3.0"));
+        assert!(!is_newer_version("1.5.3", "1.5.3"));
+        assert!(!is_newer_version("v1.5.3", "1.5.3"));
+        assert!(!is_newer_version("1.5.2", "1.5.3"));
+        assert!(is_newer_version("1.6.0", "1.5.3"));
+        assert!(is_newer_version("v1.6.0", "1.5.3"));
+    }
+
+    #[test]
+    fn sanitize_update_cache_clears_stale_or_equal_entries() {
+        let mut stale = UpdateCacheState {
+            last_update_check_millis: 1000,
+            latest_release_tag: "v1.5.2".to_string(),
+            latest_release_url: "https://github.com/redsurgeonn/Kokina/releases/tag/v1.5.2".to_string(),
+            last_notified_release_tag: "v1.5.2".to_string(),
+            release_etag: String::new(),
+        };
+        sanitize_update_cache(&mut stale, "1.5.3");
+        assert!(stale.latest_release_tag.is_empty());
+        assert!(stale.latest_release_url.is_empty());
+        assert!(stale.last_notified_release_tag.is_empty());
+
+        let mut same = UpdateCacheState {
+            last_update_check_millis: 1000,
+            latest_release_tag: "v1.5.3".to_string(),
+            latest_release_url: "https://github.com/redsurgeonn/Kokina/releases/tag/v1.5.3".to_string(),
+            last_notified_release_tag: "v1.5.3".to_string(),
+            release_etag: String::new(),
+        };
+        sanitize_update_cache(&mut same, "1.5.3");
+        assert!(same.latest_release_tag.is_empty());
+        assert!(same.latest_release_url.is_empty());
+
+        let mut newer = UpdateCacheState {
+            last_update_check_millis: 1000,
+            latest_release_tag: "v1.6.0".to_string(),
+            latest_release_url: "https://github.com/redsurgeonn/Kokina/releases/tag/v1.6.0".to_string(),
+            last_notified_release_tag: String::new(),
+            release_etag: String::new(),
+        };
+        sanitize_update_cache(&mut newer, "1.5.3");
+        assert_eq!(newer.latest_release_tag, "v1.6.0");
+        assert!(!newer.latest_release_url.is_empty());
     }
 
     #[test]

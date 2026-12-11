@@ -305,7 +305,7 @@ fn default_schema_version() -> i32 {
     1
 }
 fn default_app_version() -> String {
-    "1.5.2".to_string()
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 impl Default for KokinaSyncPayload {
@@ -313,7 +313,7 @@ impl Default for KokinaSyncPayload {
         Self {
             schema_version: 1,
             exported_at_epoch_ms: 0,
-            app_version_name: "1.5.2".to_string(),
+            app_version_name: default_app_version(),
             tasks: Vec::new(),
             task_logs: Vec::new(),
             preferences: KokinaSyncPreferencesDto::default(),
@@ -465,6 +465,8 @@ pub struct DesktopLocalState {
     /// `"primary:{taskId}:{dateKey}"` veya `"followup:{taskId}:{dateKey}"` -> gönderildi mi
     #[serde(default)]
     pub sent_reminder_keys: HashMap<String, i64>,
+    #[serde(default = "default_app_version")]
+    pub app_version: String,
 }
 
 impl Default for DesktopLocalState {
@@ -482,6 +484,7 @@ impl Default for DesktopLocalState {
             widget_tasks: WidgetWindowConfig::default(),
             widget_routines: WidgetWindowConfig::default(),
             sent_reminder_keys: HashMap::new(),
+            app_version: default_app_version(),
         }
     }
 }

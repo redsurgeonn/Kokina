@@ -102,7 +102,13 @@ fn resolve_state_path() -> PathBuf {
 
 fn load_state_from_disk(path: &PathBuf) -> DesktopLocalState {
     if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(parsed) = serde_json::from_str::<DesktopLocalState>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<DesktopLocalState>(&raw) {
+            parsed.app_version = crate::updater::CURRENT_APP_VERSION.to_string();
+            parsed.payload.app_version_name = crate::updater::CURRENT_APP_VERSION.to_string();
+            crate::updater::sanitize_update_cache(
+                &mut parsed.update_cache,
+                crate::updater::CURRENT_APP_VERSION,
+            );
             return parsed;
         }
     }

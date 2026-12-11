@@ -422,9 +422,10 @@ export const PopoverApp: React.FC = () => {
     : 0;
   const fmtSec = (sec: number) => `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
 
+  const currentVersion = state?.appVersion ?? "";
   const updateTag = state?.updateCache?.latestReleaseTag ?? "";
   const updateUrl = state?.updateCache?.latestReleaseUrl ?? "";
-  const hasUpdate = isNewerVersion(updateTag, "1.3.0") && Boolean(updateUrl);
+  const hasUpdate = Boolean(currentVersion) && isNewerVersion(updateTag, currentVersion) && Boolean(updateUrl);
   const winterSnowEnabled = state?.winterSnowEnabled ?? isWinterMonth();
 
   const themePalette = useMemo(
@@ -1305,7 +1306,7 @@ export const PopoverApp: React.FC = () => {
           </button>
 
           <div style={{ fontSize: 11, color: "var(--on-muted)", textAlign: "center" }}>
-            Kokina Windows v1.2.0 • Offline-first
+            Kokina Windows{currentVersion ? ` v${currentVersion}` : ""} • Offline-first
           </div>
         </div>
       )}

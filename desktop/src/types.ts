@@ -147,13 +147,15 @@ export interface DesktopLocalState {
   winterSnowEnabled?: boolean | null;
   widgetTasks: WidgetWindowConfig;
   widgetRoutines: WidgetWindowConfig;
+  appVersion?: string;
 }
 
 export function isWinterMonth(month1Based = new Date().getMonth() + 1): boolean {
   return month1Based === 12 || month1Based === 1 || month1Based === 2;
 }
 
-export function isNewerVersion(candidateTag: string, currentVersion = "1.3.0"): boolean {
+export function isNewerVersion(candidateTag: string, currentVersion: string): boolean {
+  if (!candidateTag.trim() || !currentVersion.trim()) return false;
   const parse = (v: string) =>
     v
       .trim()
@@ -162,7 +164,6 @@ export function isNewerVersion(candidateTag: string, currentVersion = "1.3.0"): 
       .split("+")[0]
       .split(".")
       .map((p) => parseInt(p.replace(/\D/g, ""), 10) || 0);
-  if (!candidateTag.trim()) return false;
   const a = parse(candidateTag);
   const b = parse(currentVersion);
   const len = Math.max(a.length, b.length);

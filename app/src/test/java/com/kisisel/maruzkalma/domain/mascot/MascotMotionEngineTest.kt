@@ -67,4 +67,17 @@ class MascotMotionEngineTest {
         val secondShake = filter.process(11.0f, 9.81f, 0f, 1600L)
         assertTrue(secondShake.shakeDetected)
     }
+
+    @Test
+    fun `spring angle solver interpolates at 60fps, clamps dt, and settles for 0 fps sleep`() {
+        val solver = SpringAngleSolver(stiffness = 145f, dampingRatio = 0.82f, maxAngleDeg = 28f)
+        solver.step(0.5f, 20f) // dt clamped to 0.033f
+        assertTrue(solver.angleDeg > 0f && solver.angleDeg < 5f)
+        assertTrue(solver.velocityDegPerSec > 0f)
+        assertFalse(solver.isSettled(20f))
+
+        repeat(180) { solver.step(0.016f, 20f) }
+        assertTrue(solver.isSettled(20f))
+        assertEquals(20f, solver.angleDeg, 0.05f)
+    }
 }

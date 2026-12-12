@@ -1,24 +1,25 @@
 ﻿package com.kisisel.maruzkalma.ui.home
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -165,7 +166,7 @@ fun HomeScreen(
             eyeOrbitAnim.snapTo(0f)
             eyeOrbitAnim.animateTo(
                 targetValue = 360f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
             )
             eyeOrbitAnim.snapTo(0f)
         }
@@ -190,6 +191,19 @@ fun HomeScreen(
         coroutineScope.launch {
             eyeOrbitAnim.snapTo(0f)
             backProgressAnim.snapTo(0f)
+        }
+    }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                isSystemRestricted = isSystemMotionRestricted(context)
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        context.registerReceiver(receiver, filter)
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
         }
     }
 
@@ -595,7 +609,15 @@ fun HomeScreen(
             minimizedFocusSession = minimizedFocus,
             banner = state.islandBanner,
             onExpandTimer = {
-                coroutineScope.launch { pagerState.animateScrollToPage(2) }
+                coroutineScope.launch {
+                    pagerState.animateScrollToPage(
+                        page = 2,
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
             },
             onCompleteFromTimer = {
                 minimizedFocus?.let { viewModel.finishTimerToComplete(context, it) }
@@ -686,17 +708,17 @@ private fun DailyEnergyBar(
 
     val animatedProgress by animateFloatAsState(
         targetValue = progressTarget,
-        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
         label = "energy_bar_progress"
     )
     val barFillColor by animateColorAsState(
         targetValue = if (isCompleted) semantic.routinesFill else semantic.amberFill,
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMediumLow),
         label = "energy_bar_fill"
     )
     val barEdgeColor by animateColorAsState(
         targetValue = if (isCompleted) semantic.routinesEdge else semantic.amberEdge,
-        animationSpec = tween(durationMillis = 320),
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMediumLow),
         label = "energy_bar_edge"
     )
 
@@ -706,12 +728,15 @@ private fun DailyEnergyBar(
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressOffset = if (isPressed) 2.dp else 0.dp
-    val bottomPadding = if (isPressed) 1.dp else 3.5.dp
+    val pressProgress by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
+        label = "energy_bar_press"
+    )
 
     Box(
         modifier = modifier.graphicsLayer {
-            val s = if (isPressed) 0.988f else 1f
+            val s = 1f - 0.012f * pressProgress
             scaleX = s
             scaleY = s
         }
@@ -726,8 +751,8 @@ private fun DailyEnergyBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = bottomPadding)
-                .offset(y = pressOffset)
+                .padding(bottom = 3.5.dp)
+                .graphicsLayer { translationY = pressProgress * 2.dp.toPx() }
                 .clip(barShape)
                 .background(tactile.cardBackground)
                 .border(1.5.dp, borderColor, barShape)
@@ -899,7 +924,7 @@ private fun FluidThreeTabBar(
                 }
                 val labelColor by animateColorAsState(
                     targetValue = if (isSelected) selectedOnColor else tactile.onSurfaceVariant,
-                    animationSpec = tween(durationMillis = 180),
+                    animationSpec = spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium),
                     label = "tab_label_color_$index"
                 )
                 Box(
@@ -1160,6 +1185,11 @@ private fun SharedItemRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Sol: Yalnızca kullanıcının kendi tiki
+            val checkScale by animateFloatAsState(
+                targetValue = if (item.myCompleted) 1f else 0f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+                label = "shared_check_scale"
+            )
             Box(
                 modifier = Modifier
                     .size(28.dp)
@@ -1176,12 +1206,18 @@ private fun SharedItemRow(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (item.myCompleted) {
+                if (checkScale > 0.01f) {
                     Icon(
                         imageVector = KokinaIcons.Check,
                         contentDescription = "Tamamlandı",
                         tint = onAccent,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer {
+                                scaleX = checkScale
+                                scaleY = checkScale
+                                alpha = checkScale.coerceIn(0f, 1f)
+                            }
                     )
                 }
             }

@@ -86,3 +86,38 @@ class AccelerometerMotionFilter(
         )
     }
 }
+
+/**
+ * 60 FPS hız-koruyan (interruptible) iOS tarzı sönümlü yay çözücüsü.
+ * Sensörden gelen düşük frekanslı hedef güncellemelerini 60 FPS pürüzsüz açıya çevirir.
+ */
+class SpringAngleSolver(
+    private val stiffness: Float = 145f,
+    private val dampingRatio: Float = 0.82f,
+    private val maxAngleDeg: Float = 28f
+) {
+    var angleDeg: Float = 0f
+        private set
+    var velocityDegPerSec: Float = 0f
+        private set
+
+    private val dampingCoeff: Float = 2f * dampingRatio * sqrt(stiffness)
+
+    fun reset() {
+        angleDeg = 0f
+        velocityDegPerSec = 0f
+    }
+
+    fun step(dtSec: Float, targetDeg: Float) {
+        val dt = dtSec.coerceIn(0.001f, 0.033f)
+        val target = targetDeg.coerceIn(-maxAngleDeg, maxAngleDeg)
+        val accel = stiffness * (target - angleDeg) - dampingCoeff * velocityDegPerSec
+        velocityDegPerSec += accel * dt
+        angleDeg = (angleDeg + velocityDegPerSec * dt).coerceIn(-maxAngleDeg, maxAngleDeg)
+    }
+
+    fun isSettled(targetDeg: Float): Boolean {
+        val target = targetDeg.coerceIn(-maxAngleDeg, maxAngleDeg)
+        return abs(target - angleDeg) < 0.05f && abs(velocityDegPerSec) < 0.35f
+    }
+}

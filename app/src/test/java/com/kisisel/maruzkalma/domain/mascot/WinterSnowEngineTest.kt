@@ -36,7 +36,7 @@ class WinterSnowEngineTest {
         assertTrue(engine.windVx > 0.8f)
         engine.step(0.03f)
         assertTrue(engine.u[0] > before)
-        repeat(60) { engine.step(0.05f) }
+        repeat(60) { engine.step(0.033f) }
         assertEquals(0f, engine.windVx, 0.0001f)
     }
 
@@ -45,9 +45,9 @@ class WinterSnowEngineTest {
         val engine = WinterSnowEngine(random = Random(3))
         engine.wake()
         assertTrue(engine.isAnimating)
-        repeat(100) { engine.step(0.05f) }
+        repeat(100) { engine.step(0.016f) }
         assertTrue(engine.globalAlpha > 0.99f)
-        repeat(300) { engine.step(0.05f) }
+        repeat(1100) { engine.step(0.016f) }
         assertEquals(0f, engine.globalAlpha, 0.0001f)
         assertFalse(engine.isAnimating)
         engine.wake()
@@ -60,12 +60,12 @@ class WinterSnowEngineTest {
         engine.wake()
         assertEquals(0f, engine.snowAccumulation, 0.0001f)
 
-        // ~7.5 sn içinde 1f seviyesine ulaşır
-        repeat(150) { engine.step(0.05f) }
+        // ~7.5 sn içinde 1f seviyesine ulaşır (60 FPS dt <= 0.033f clamp ile)
+        repeat(250) { engine.step(0.033f) }
         assertEquals(1f, engine.snowAccumulation, 0.001f)
 
-        // 18-20 sn hareketsizlikte yağış uykuya geçer ama birikmiş kar statik kalır
-        repeat(300) { engine.step(0.05f) }
+        // 16-18 sn hareketsizlikte yağış uykuya geçer ama birikmiş kar statik kalır
+        repeat(350) { engine.step(0.033f) }
         assertFalse(engine.isAnimating)
         assertEquals(0f, engine.globalAlpha, 0.0001f)
         assertEquals(1f, engine.snowAccumulation, 0.001f)
@@ -73,11 +73,20 @@ class WinterSnowEngineTest {
         // Rüzgar/sallama savrulması birikimi yumuşakça azaltır, ardından tekrar birikir
         engine.scatter(impulse = 0.85f, amount = 0.35f)
         assertTrue(engine.isAnimating)
-        repeat(12) { engine.step(0.05f) }
+        repeat(15) { engine.step(0.033f) }
         assertTrue(engine.snowAccumulation < 0.8f)
 
-        repeat(100) { engine.step(0.05f) }
+        repeat(150) { engine.step(0.033f) }
         assertTrue(engine.snowAccumulation > 0.95f)
+    }
+
+    @Test
+    fun `dt clamp caps large frame delta at 0_033s for 60fps stability`() {
+        val engine = WinterSnowEngine(random = Random(11))
+        engine.wake()
+        engine.step(0.5f)
+        assertEquals(0.033f / 7.0f, engine.snowAccumulation, 0.0005f)
+        assertEquals(0.033f * 2.5f, engine.globalAlpha, 0.001f)
     }
 
     @Test

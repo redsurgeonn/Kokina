@@ -46,7 +46,7 @@ object WinterSnowPolicy {
  */
 class WinterSnowEngine(
     val maxParticles: Int = 18,
-    private val idleSleepSec: Float = 19.5f,
+    private val idleSleepSec: Float = 17.5f,
     private val idleFadeDurationSec: Float = 2.0f,
     private val random: Random = Random.Default
 ) {
@@ -132,7 +132,7 @@ class WinterSnowEngine(
 
     fun step(dtSec: Float, tiltDeg: Float = 0f) {
         if (isSleeping) return
-        val dt = dtSec.coerceIn(0.001f, 0.08f)
+        val dt = dtSec.coerceIn(0.001f, 0.033f)
         elapsedSec += dt
         inactivitySec += dt
 
@@ -175,7 +175,8 @@ class WinterSnowEngine(
 }
 
 /**
- * Ponpon yay sarkacı: telefon eğimi hedefini yaylı gecikmeyle izler, sekme kaydırma darbesiyle salınır.
+ * Ponpon yay sarkacı: 60 FPS hız-koruyan iOS tarzı sönümlü yay (dampingRatio ~0.80),
+ * telefon eğimi hedefini gecikmeyle izler, sekme kaydırma darbesiyle salınır ve <0.05°'de uyur.
  */
 class PomPomPhysics {
     var angleDeg: Float = 0f
@@ -189,16 +190,17 @@ class PomPomPhysics {
     }
 
     fun step(dtSec: Float, gravityTargetDeg: Float, swipeImpulseDegPerSec: Float = 0f) {
-        val dt = dtSec.coerceIn(0.004f, 0.05f)
+        val dt = dtSec.coerceIn(0.001f, 0.033f)
         val target = (gravityTargetDeg * 0.65f).coerceIn(-20f, 20f)
         velocityDegPerSec = (velocityDegPerSec + swipeImpulseDegPerSec).coerceIn(-220f, 220f)
-        val accel = 95f * (target - angleDeg) - 9.5f * velocityDegPerSec
+        // stiffness = 140f, dampingRatio ≈ 0.80f -> c = 2 * 0.80 * sqrt(140) ≈ 18.93f
+        val accel = 140f * (target - angleDeg) - 18.93f * velocityDegPerSec
         velocityDegPerSec += accel * dt
         angleDeg = (angleDeg + velocityDegPerSec * dt).coerceIn(-28f, 28f)
     }
 
     fun isSettled(gravityTargetDeg: Float): Boolean {
         val target = (gravityTargetDeg * 0.65f).coerceIn(-20f, 20f)
-        return abs(target - angleDeg) < 0.1f && abs(velocityDegPerSec) < 0.5f
+        return abs(target - angleDeg) < 0.05f && abs(velocityDegPerSec) < 0.35f
     }
 }

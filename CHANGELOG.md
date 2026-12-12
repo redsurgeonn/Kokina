@@ -1,5 +1,17 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.7.0 — 2026-12-13
+Android sürümü (`versionCode = 19`, `versionName = "1.7.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **60 FPS Sabit Akış + 0-FPS LTPO Uykusu (`WinterSnowEngine`, `KokinaMascot`)**:
+  - Yapay ~27 FPS (`delay(36L)`) kısıtlaması kaldırıldı; aktifken 60 FPS VSYNC akışında sabit `dt <= 0.033f` clamp ile kare hızı bağımsız fizik ve 0 GC (`FloatArray` havuzu + `remember` / `.reset()` `Path`) sağlandı.
+  - 16–18 sn hareketsizlikte kar tanecikleri yumuşakça sönüp `withFrameNanos` döngüsünü tamamen durdurur (0 FPS uyku, birikmiş kar statik kalır); `ON_PAUSE`, Pil Tasarrufu (`isPowerSaveMode`) ve "Animasyonları Kaldır"da anında durur.
+- **Sensörden Bağımsız 60 FPS iOS Yay Fiziği (`SpringAngleSolver`, `PomPomPhysics`)**:
+  - `SENSOR_DELAY_UI` ivmeölçer hedefi 60 FPS hız-koruyan sönümlü yay çözücüsüne (`dampingRatio ~0.80–0.82`) beslenir; fark `< 0.05°` altına indiğinde otomatik uyur.
+- **iOS Tarzı Yay Geçişleri (`HomeScreen`, `TactileComponents`, `KokinaIsland`)**:
+  - Sekme geçişleri, Enerji Barı, ortak tik animasyonu, Ada açılış/kapanış ve basma tepkileri `spring(dampingRatio = 0.85f..1.0f)` ve GPU katmanlı `graphicsLayer` (`translationY`, `scaleX/Y`, `alpha`) ile güncellendi.
+
 ## v1.6.0 — 2026-12-11
 Android sürümü (`versionCode = 18`, `versionName = "1.6.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

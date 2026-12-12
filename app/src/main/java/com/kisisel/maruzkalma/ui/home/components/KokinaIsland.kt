@@ -81,13 +81,19 @@ fun KokinaIsland(
 
     AnimatedVisibility(
         visible = isVisible,
-        enter = fadeIn() + expandVertically(
+        enter = fadeIn(
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow)
+        ) + expandVertically(
             animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
+                dampingRatio = 0.86f,
                 stiffness = Spring.StiffnessMediumLow
             )
         ),
-        exit = fadeOut() + shrinkVertically(),
+        exit = fadeOut(
+            animationSpec = spring(dampingRatio = 1.0f, stiffness = Spring.StiffnessMedium)
+        ) + shrinkVertically(
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)
+        ),
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()

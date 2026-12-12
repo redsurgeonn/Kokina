@@ -1,6 +1,9 @@
 package com.kisisel.maruzkalma.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,8 +57,11 @@ fun TactileCard(
     val shape: Shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressOffset = if (onClick != null && isPressed) 2.dp else 0.dp
-    val bottomPadding = if (onClick != null && isPressed) 1.dp else edgeDepth
+    val pressProgress by animateFloatAsState(
+        targetValue = if (onClick != null && isPressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
+        label = "tactile_card_press"
+    )
 
     Box(modifier = modifier) {
         Box(
@@ -71,8 +78,8 @@ fun TactileCard(
             border = BorderStroke(1.5.dp, borderColor),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = bottomPadding)
-                .offset(y = pressOffset)
+                .padding(bottom = edgeDepth)
+                .graphicsLayer { translationY = pressProgress * 2.dp.toPx() }
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -139,8 +146,11 @@ fun TactileButton(
     }
 
     val pressed = enabled && isPressed
-    val edgeHeight = if (pressed) 1.dp else 3.5.dp
-    val shiftY = if (pressed) 2.5.dp else 0.dp
+    val pressProgress by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
+        label = "tactile_button_press"
+    )
 
     Box(
         modifier = modifier,
@@ -156,8 +166,8 @@ fun TactileButton(
 
         Box(
             modifier = Modifier
-                .padding(bottom = edgeHeight)
-                .offset(y = shiftY)
+                .padding(bottom = 3.5.dp)
+                .graphicsLayer { translationY = pressProgress * 2.5.dp.toPx() }
                 .clip(shape)
                 .background(fillColor)
                 .border(1.5.dp, borderColor, shape)

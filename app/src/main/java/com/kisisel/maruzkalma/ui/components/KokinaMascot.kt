@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kisisel.maruzkalma.domain.mascot.PomPomPhysics
+import com.kisisel.maruzkalma.domain.mascot.SpringAngleSolver
 import com.kisisel.maruzkalma.domain.mascot.WinterSnowPolicy
 import com.kisisel.maruzkalma.domain.mascot.edgeFadeAlpha
 import com.kisisel.maruzkalma.domain.mascot.WinterSnowEngine
@@ -137,7 +138,7 @@ fun KokinaMascot(
                     val dt = if (lastFrameNanos == 0L) {
                         0.016f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
                     }
                     lastFrameNanos = frameNanos
 
@@ -202,42 +203,38 @@ fun KokinaMascot(
         }
     }
 
-    // Tek sensörlü yerçekimi yaprak sarkaç yayı (LTPO uyumlu: hedefe oturunca tamamen uyur).
+    // Tek sensörlü yerçekimi yaprak sarkaç yayı (60 FPS hız-koruyan iOS yay çözücüsü; hedefe oturunca 0 FPS uyur).
+    val gravitySolver = remember { SpringAngleSolver(stiffness = 145f, dampingRatio = 0.82f, maxAngleDeg = 28f) }
     LaunchedEffect(isForeground, reduceMotion) {
         if (!isForeground || reduceMotion) {
+            gravitySolver.reset()
             gravityLeafState.floatValue = 0f
             return@LaunchedEffect
         }
 
         while (isActive) {
-            val initialTarget = snapshotFlow { gravityTargetDegProvider() }
-                .first { abs(it - gravityLeafState.floatValue) >= 0.5f }
+            snapshotFlow { gravityTargetDegProvider() }
+                .first { abs(it - gravitySolver.angleDeg) >= 0.5f || !gravitySolver.isSettled(it) }
 
-            var angle = gravityLeafState.floatValue
-            var vel = 0f
             var lastFrameNanos = 0L
             var settled = false
-            var currentTarget = initialTarget
+            var currentTarget = gravityTargetDegProvider().coerceIn(-28f, 28f)
 
             while (isActive && !settled) {
                 withFrameNanos { frameNanos ->
                     val dt = if (lastFrameNanos == 0L) {
                         0.016f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
                     }
                     lastFrameNanos = frameNanos
                     currentTarget = gravityTargetDegProvider().coerceIn(-28f, 28f)
-
-                    val accel = 125f * (currentTarget - angle) - 14f * vel
-                    vel += accel * dt
-                    angle = (angle + vel * dt).coerceIn(-28f, 28f)
-                    gravityLeafState.floatValue = angle
-
-                    settled = abs(currentTarget - angle) < 0.08f && abs(vel) < 0.4f
+                    gravitySolver.step(dt, currentTarget)
+                    gravityLeafState.floatValue = gravitySolver.angleDeg
+                    settled = gravitySolver.isSettled(currentTarget)
                 }
             }
-            gravityLeafState.floatValue = currentTarget
+            gravityLeafState.floatValue = gravitySolver.angleDeg
         }
     }
 
@@ -260,7 +257,7 @@ fun KokinaMascot(
                     val dt = if (lastFrameNanos == 0L) {
                         0.016f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
                     }
                     lastFrameNanos = frameNanos
                     val impulse = pomPomImpulse[0]
@@ -274,7 +271,7 @@ fun KokinaMascot(
         }
     }
 
-    // Mikro kar döngüsü: ~27 FPS, hareketsizlikte sönüp 0 FPS uyku, hareketle anında uyanır.
+    // Mikro kar döngüsü: 60 FPS VSYNC akışı (dt <= 0.033f clamp), 16–18 sn hareketsizlikte sönüp 0 FPS uyku.
     LaunchedEffect(isForeground, snowEnabled, reduceMotion) {
         if (!snowEnabled || reduceMotion) {
             snowEngine.reset()
@@ -294,12 +291,11 @@ fun KokinaMascot(
         while (isActive) {
             var lastFrameNanos = 0L
             while (isActive && snowEngine.isAnimating) {
-                delay(36L)
                 withFrameNanos { frameNanos ->
                     val dt = if (lastFrameNanos == 0L) {
-                        0.036f
+                        0.016f
                     } else {
-                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                        ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
                     }
                     lastFrameNanos = frameNanos
                     val tilt = gravityTargetDegProvider()

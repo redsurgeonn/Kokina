@@ -554,6 +554,10 @@ pub struct DesktopLocalState {
     pub sent_reminder_keys: HashMap<String, i64>,
     #[serde(default = "default_app_version")]
     pub app_version: String,
+    #[serde(default = "default_true")]
+    pub launch_on_startup: bool,
+    #[serde(default)]
+    pub autostart_initialized: bool,
 }
 
 impl Default for DesktopLocalState {
@@ -573,6 +577,8 @@ impl Default for DesktopLocalState {
             widget_routines: WidgetWindowConfig::default(),
             sent_reminder_keys: HashMap::new(),
             app_version: default_app_version(),
+            launch_on_startup: true,
+            autostart_initialized: false,
         }
     }
 }

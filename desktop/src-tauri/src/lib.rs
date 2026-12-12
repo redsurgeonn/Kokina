@@ -1393,6 +1393,35 @@ fn set_winter_snow_enabled(
     runtime.persist_and_broadcast(&app, false)
 }
 
+pub fn reconcile_autostart_on_launch(state: &mut DesktopLocalState) -> Option<bool> {
+    if !state.autostart_initialized {
+        state.autostart_initialized = true;
+        return Some(state.launch_on_startup);
+    }
+    None
+}
+
+#[tauri::command]
+fn set_autostart_enabled(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    enabled: bool,
+) -> DesktopLocalState {
+    let autolaunch = app.autolaunch();
+    if enabled {
+        let _ = autolaunch.enable();
+    } else {
+        let _ = autolaunch.disable();
+    }
+    let actual = autolaunch.is_enabled().unwrap_or(enabled);
+    {
+        let mut s = runtime.state.lock().unwrap();
+        s.autostart_initialized = true;
+        s.launch_on_startup = actual;
+    }
+    runtime.persist_and_broadcast(&app, false)
+}
+
 #[tauri::command]
 fn set_widget_options(
     app: AppHandle,
@@ -2390,6 +2419,22 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
+            // İlk açılışta (veya kullanıcı elle kapatmadıysa) Windows ile başlat kaydını sessizce etkinleştir
+            let autostart_action = {
+                let rt = app.state::<AppRuntime>();
+                let mut guard = rt.state.lock().unwrap();
+                reconcile_autostart_on_launch(&mut guard)
+            };
+            if let Some(enable) = autostart_action {
+                let autolaunch = app.autolaunch();
+                if enable {
+                    let _ = autolaunch.enable();
+                } else {
+                    let _ = autolaunch.disable();
+                }
+                app.state::<AppRuntime>().persist_and_broadcast(&handle, false);
+            }
+
             // Sistem tepsisi menüsü
             let open_item = MenuItem::with_id(app, "tray_open", "Kokina'yı Aç", true, None::<&str>)?;
             let tasks_widget_item =
@@ -2468,11 +2513,20 @@ pub fn run() {
                     }
                     "tray_autostart" => {
                         let autolaunch = app.autolaunch();
-                        if autolaunch.is_enabled().unwrap_or(false) {
-                            let _ = autolaunch.disable();
-                        } else {
+                        let want = !autolaunch.is_enabled().unwrap_or(false);
+                        if want {
                             let _ = autolaunch.enable();
+                        } else {
+                            let _ = autolaunch.disable();
                         }
+                        let actual = autolaunch.is_enabled().unwrap_or(want);
+                        let rt = app.state::<AppRuntime>();
+                        {
+                            let mut s = rt.state.lock().unwrap();
+                            s.autostart_initialized = true;
+                            s.launch_on_startup = actual;
+                        }
+                        rt.persist_and_broadcast(app, false);
                     }
                     "tray_quit" => {
                         app.state::<AppRuntime>()
@@ -2588,6 +2642,7 @@ pub fn run() {
             stop_focus_session,
             set_popover_pinned,
             set_winter_snow_enabled,
+            set_autostart_enabled,
             set_widget_options,
             open_popover_from_widget,
             connect_supabase_and_sync,
@@ -2649,5 +2704,35 @@ mod icon_tests {
     fn icons_have_transparent_corners() {
         assert_transparent_corners(include_bytes!("../icons/32x32.png"), 32);
         assert_transparent_corners(include_bytes!("../icons/128x128.png"), 128);
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::*;
+
+    #[test]
+    fn default_launch_on_startup_is_true_and_initializes_once() {
+        let mut state = DesktopLocalState::default();
+        assert!(state.launch_on_startup);
+        assert!(!state.autostart_initialized);
+
+        // İlk açılışta etkinleştirme sinyali döner
+        assert_eq!(reconcile_autostart_on_launch(&mut state), Some(true));
+        assert!(state.autostart_initialized);
+
+        // Kullanıcı kapattıktan sonra sonraki açılışlarda zorla geri açılmaz
+        state.launch_on_startup = false;
+        assert_eq!(reconcile_autostart_on_launch(&mut state), None);
+        assert!(!state.launch_on_startup);
+    }
+
+    #[test]
+    fn legacy_state_without_autostart_fields_defaults_to_enabled_once() {
+        let mut state: DesktopLocalState = serde_json::from_str("{}").unwrap();
+        assert!(state.launch_on_startup);
+        assert!(!state.autostart_initialized);
+        assert_eq!(reconcile_autostart_on_launch(&mut state), Some(true));
+        assert_eq!(reconcile_autostart_on_launch(&mut state), None);
     }
 }

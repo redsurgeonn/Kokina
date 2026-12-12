@@ -18,7 +18,7 @@ interface KokinaMascotProps {
 const MAX_SNOW_PARTICLES = 14;
 const FIELD_SIZE = 175; // 48px layoutta ~84px hayali kare alan (~1.75x)
 const FIELD_ORIGIN = 50 - FIELD_SIZE * 0.5;
-const IDLE_SLEEP_SEC = 19.5;
+const IDLE_SLEEP_SEC = 17.5;
 const IDLE_FADE_SEC = 2.0;
 const SNOW_WHITE = "#F8FAFC";
 const PARTICLE_INDICES = Array.from({ length: MAX_SNOW_PARTICLES }, (_, i) => i);
@@ -194,18 +194,18 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         const el = particleRefs.current[i];
         if (!el) continue;
         if (!show) {
-          el.setAttribute("visibility", "hidden");
+          el.style.opacity = "0";
           continue;
         }
         const alpha = edgeFadeAlpha(sn.u[i], sn.v[i], 0.25) * sn.globalAlpha;
         if (alpha > 0.005) {
-          el.setAttribute("cx", (FIELD_ORIGIN + sn.u[i] * FIELD_SIZE).toFixed(2));
-          el.setAttribute("cy", (FIELD_ORIGIN + sn.v[i] * FIELD_SIZE).toFixed(2));
+          const x = FIELD_ORIGIN + sn.u[i] * FIELD_SIZE;
+          const y = FIELD_ORIGIN + sn.v[i] * FIELD_SIZE;
           el.setAttribute("r", sn.rad[i].toFixed(2));
-          el.setAttribute("fill-opacity", alpha.toFixed(3));
-          el.setAttribute("visibility", "visible");
+          el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+          el.style.opacity = alpha.toFixed(3);
         } else {
-          el.setAttribute("visibility", "hidden");
+          el.style.opacity = "0";
         }
       }
 
@@ -284,10 +284,12 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       const r = naturalR + (maxR - naturalR) * halfSin * halfSin;
       const dx = Math.max(-3.9, Math.min(3.9, r * Math.cos(baseAngle + orbitRad) + eyeSwipe));
       const dy = r * Math.sin(baseAngle + orbitRad);
-      const pupilTransform = `translate(${dx.toFixed(2)} ${dy.toFixed(2)})`;
-
-      if (leftPupilGroupRef.current) leftPupilGroupRef.current.setAttribute("transform", pupilTransform);
-      if (rightPupilGroupRef.current) rightPupilGroupRef.current.setAttribute("transform", pupilTransform);
+      if (leftPupilGroupRef.current) {
+        leftPupilGroupRef.current.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+      }
+      if (rightPupilGroupRef.current) {
+        rightPupilGroupRef.current.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+      }
 
       const blinkH = blink > 0.01 ? (16.8 * blink).toFixed(2) : "0";
       if (leftBlinkRef.current) leftBlinkRef.current.setAttribute("height", blinkH);
@@ -317,7 +319,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       }
 
       const p = physRef.current;
-      const dt = p.lastTime > 0 ? Math.min(0.05, Math.max(0.004, (now - p.lastTime) / 1000)) : 0.016;
+      const dt = p.lastTime > 0 ? Math.min(0.033, Math.max(0.001, (now - p.lastTime) / 1000)) : 0.016;
       p.lastTime = now;
 
       const rawSwipe = swipeRef ? swipeRef.current : fallbackSwipeRef.current;
@@ -338,10 +340,10 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         p.pomPomVel = Math.max(-220, Math.min(220, p.pomPomVel + Math.max(-140, Math.min(140, -swipeDelta * 260))));
       }
 
-      [p.tilt, p.tiltVel] = stepSpring(p.tilt, p.tiltVel, targetSwipe * 12, 180, 14, dt);
-      [p.leaf, p.leafVel] = stepSpring(p.leaf, p.leafVel, -targetSwipe * 18, 95, 7.5, dt);
-      [p.eye, p.eyeVel] = stepSpring(p.eye, p.eyeVel, targetSwipe * 3.6, 160, 13, dt);
-      [p.pomPom, p.pomPomVel] = stepSpring(p.pomPom, p.pomPomVel, -targetSwipe * 16, 95, 8.5, dt);
+      [p.tilt, p.tiltVel] = stepSpring(p.tilt, p.tiltVel, targetSwipe * 12, 180, 21.5, dt);
+      [p.leaf, p.leafVel] = stepSpring(p.leaf, p.leafVel, -targetSwipe * 18, 140, 18.9, dt);
+      [p.eye, p.eyeVel] = stepSpring(p.eye, p.eyeVel, targetSwipe * 3.6, 160, 20.2, dt);
+      [p.pomPom, p.pomPomVel] = stepSpring(p.pomPom, p.pomPomVel, -targetSwipe * 16, 140, 18.9, dt);
 
       const cleanTilt = Math.abs(p.tilt) < 0.02 && Math.abs(targetSwipe) < 0.01 ? 0 : p.tilt;
       const cleanLeaf = Math.abs(p.leaf) < 0.02 && Math.abs(targetSwipe) < 0.01 ? 0 : p.leaf;
@@ -699,7 +701,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         )}
       </g>
 
-      {/* Görünmez kare alanlı 14 parçacıklık mikro kar havuzu */}
+      {/* Görünmez kare alanlı 14 parçacıklık mikro kar havuzu (GPU-composited) */}
       <g>
         {PARTICLE_INDICES.map((i) => (
           <circle
@@ -707,8 +709,10 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
             ref={(el) => {
               particleRefs.current[i] = el;
             }}
+            cx={0}
+            cy={0}
             fill={SNOW_WHITE}
-            visibility="hidden"
+            style={{ opacity: 0, willChange: "transform, opacity" }}
           />
         ))}
       </g>

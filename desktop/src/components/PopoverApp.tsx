@@ -2,11 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import {
-  enable as enableAutostart,
-  disable as disableAutostart,
-  isEnabled as isAutostartEnabled,
-} from "@tauri-apps/plugin-autostart";
+import { isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 import { KokinaMascot } from "./KokinaMascot";
 import {
   IconBell,
@@ -201,6 +197,7 @@ export const PopoverApp: React.FC = () => {
 
     const unlistenState = listen<DesktopLocalState>("kokina-state-updated", (e) => {
       setState(e.payload);
+      isAutostartEnabled().then(setAutostartOn).catch(() => {});
     });
     const unlistenHide = listen("kokina-popover-hiding", () => {
       setSpinTrigger((n) => n + 1);
@@ -560,7 +557,7 @@ export const PopoverApp: React.FC = () => {
       p.lastFrameMs = 0;
 
       const step = (now: number) => {
-        const dt = p.lastFrameMs > 0 ? Math.min(0.05, (now - p.lastFrameMs) / 1000) : 0.016;
+        const dt = p.lastFrameMs > 0 ? Math.min(0.033, Math.max(0.001, (now - p.lastFrameMs) / 1000)) : 0.016;
         p.lastFrameMs = now;
 
         const force = (p.targetTab - p.currentPos) * 280;
@@ -1158,13 +1155,12 @@ export const PopoverApp: React.FC = () => {
             <button
               className={`tactile-btn ${autostartOn ? "amber" : ""}`}
               onClick={async () => {
-                if (autostartOn) {
-                  await disableAutostart();
-                  setAutostartOn(false);
-                } else {
-                  await enableAutostart();
-                  setAutostartOn(true);
-                }
+                const next = await invoke<DesktopLocalState>("set_autostart_enabled", {
+                  enabled: !autostartOn,
+                });
+                setState(next);
+                const actual = await isAutostartEnabled().catch(() => !autostartOn);
+                setAutostartOn(actual);
               }}
             >
               Windows ile Başlat: {autostartOn ? "Açık" : "Kapalı"}

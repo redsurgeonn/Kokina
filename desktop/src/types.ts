@@ -216,6 +216,8 @@ export interface DesktopLocalState {
   widgetTasks: WidgetWindowConfig;
   widgetRoutines: WidgetWindowConfig;
   appVersion?: string;
+  launchOnStartup?: boolean;
+  autostartInitialized?: boolean;
 }
 
 export function isWinterMonth(month1Based = new Date().getMonth() + 1): boolean {

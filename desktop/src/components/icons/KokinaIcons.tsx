@@ -74,7 +74,7 @@ export const IconPin: React.FC<KokinaIconProps & { pinned?: boolean }> = ({
     aria-hidden="true"
     style={{
       transform: pinned ? "rotate(0deg)" : "rotate(35deg)",
-      transition: "transform 160ms ease",
+      transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
     }}
   >
     <path

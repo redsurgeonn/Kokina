@@ -65,29 +65,6 @@ class HomeViewModel(
     private var suppressQueueUntilResume: Boolean = false
     private var pendingQueueSessionTotal: Int = 0
 
-    init {
-        viewModelScope.launch {
-            syncManager.syncAppliedEvents.collect {
-                reconcilePendingEvaluationDialogAfterSync()
-            }
-        }
-        viewModelScope.launch {
-            uiState
-                .map { s -> ProfileSyncSnapshot(s.isSignedIn, s.todayScore, s.dailyScoreTarget, s.isOffDayMode, s.currentDateKey) }
-                .distinctUntilChanged()
-                .collect { snap ->
-                    if (snap.isSignedIn && snap.dateKey.isNotBlank()) {
-                        socialRepository.scheduleDebouncedProfileStatsSync(
-                            dailyPoints = snap.todayScore,
-                            dailyTarget = snap.dailyTarget,
-                            isOffDay = snap.isOffDay,
-                            statsDate = snap.dateKey
-                        )
-                    }
-                }
-        }
-    }
-
     private val todayLogsFlow = currentDateKeyFlow.flatMapLatest { dateKey ->
         repository.observeLogsForDate(dateKey)
     }
@@ -248,6 +225,29 @@ class HomeViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState(currentDateKey = currentDateKeyFlow.value)
     )
+
+    init {
+        viewModelScope.launch {
+            syncManager.syncAppliedEvents.collect {
+                reconcilePendingEvaluationDialogAfterSync()
+            }
+        }
+        viewModelScope.launch {
+            uiState
+                .map { s -> ProfileSyncSnapshot(s.isSignedIn, s.todayScore, s.dailyScoreTarget, s.isOffDayMode, s.currentDateKey) }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    if (snap.isSignedIn && snap.dateKey.isNotBlank()) {
+                        socialRepository.scheduleDebouncedProfileStatsSync(
+                            dailyPoints = snap.todayScore,
+                            dailyTarget = snap.dailyTarget,
+                            isOffDay = snap.isOffDay,
+                            statsDate = snap.dateKey
+                        )
+                    }
+                }
+        }
+    }
 
     fun onAppStarted() {
         syncManager.onAppForegrounded()

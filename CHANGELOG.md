@@ -1,5 +1,11 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.8.1 — 2026-12-14
+Android hata düzeltme sürümü (`versionCode = 21`, `versionName = "1.8.1"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Düzeltmeler
+- **Açılış Çökmesi (NPE) Giderildi (`HomeViewModel`)**: `init` bloğu içinde `Dispatchers.Main.immediate` üzerinde çalışan `uiState` toplama akışı, `uiState` alanı henüz başlatılmadan çalıştığı için temiz veri dahil ilk açılışta `NullPointerException` üretiyordu. `init` bloğu `uiState` tanımından sonraya alınarak açılış çökmesi tamamen giderildi ve `HomeStartupRegressionTest` eklendi.
+
 ## v1.8.0 — 2026-12-14
 Android sürümü (`versionCode = 20`, `versionName = "1.8.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

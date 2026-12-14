@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Soluk sap -->
+    <path
+        android:fillAlpha="0.38"
+        android:fillColor="#00000000"
+        android:pathData="M50,64 L50,82"
+        android:strokeAlpha="0.38"
+        android:strokeColor="#5E7469"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <!-- Soluk sol yaprak -->
+    <path
+        android:fillAlpha="0.38"
+        android:fillColor="#5E7469"
+        android:pathData="M50,77 L36,70 L28,77 L38,83 Z" />
+    <!-- Soluk sağ yaprak -->
+    <path
+        android:fillAlpha="0.38"
+        android:fillColor="#5E7469"
+        android:pathData="M50,77 L64,70 L72,77 L62,83 Z" />
+    <!-- Soluk Kokina meyvesi -->
+    <path
+        android:fillAlpha="0.38"
+        android:fillColor="#8A6A6A"
+        android:pathData="M50,18 A24,24 0 1,1 49.99,18 Z" />
+</vector>

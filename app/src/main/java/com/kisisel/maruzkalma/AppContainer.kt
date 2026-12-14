@@ -9,6 +9,7 @@ import com.kisisel.maruzkalma.data.sync.KokinaSyncManager
 import com.kisisel.maruzkalma.data.sync.SocialCacheStore
 import com.kisisel.maruzkalma.data.sync.SocialRepository
 import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
+import com.kisisel.maruzkalma.widget.WidgetUpdater
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -22,7 +23,8 @@ class AppContainer(context: Context) {
     )
     val socialRepository: SocialRepository = SocialRepository(
         cacheStore = SocialCacheStore(appContext),
-        syncManager = syncManager
+        syncManager = syncManager,
+        onCacheUpdated = { WidgetUpdater.refreshAll(appContext) }
     )
     val exposureRepository: ExposureRepository = ExposureRepository(
         appContext = appContext,

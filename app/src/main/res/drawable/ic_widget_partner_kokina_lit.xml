@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Sap -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M50,64 L50,82"
+        android:strokeColor="#2EB872"
+        android:strokeLineCap="round"
+        android:strokeWidth="7" />
+    <!-- Sol yaprak -->
+    <path
+        android:fillColor="#2EB872"
+        android:pathData="M50,77 L36,70 L28,77 L38,83 Z" />
+    <!-- Sağ yaprak -->
+    <path
+        android:fillColor="#2EB872"
+        android:pathData="M50,77 L64,70 L72,77 L62,83 Z" />
+    <!-- Kokina meyvesi -->
+    <path
+        android:fillColor="#DC2626"
+        android:pathData="M50,18 A24,24 0 1,1 49.99,18 Z" />
+    <!-- Mini parlama -->
+    <path
+        android:fillColor="#55FFFFFF"
+        android:pathData="M41,30 A4.5,4.5 0 1,1 40.99,30 Z" />
+</vector>

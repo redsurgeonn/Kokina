@@ -25,4 +25,23 @@
         android:maxLines="2"
         android:textColor="#EDF0F2"
         android:textSize="14sp" />
+
+    <ImageView
+        android:id="@+id/widget_item_skip"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_marginStart="6dp"
+        android:contentDescription="Pas geç"
+        android:padding="2dp"
+        android:src="@drawable/ic_widget_skip"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/widget_item_partner_kokina"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginStart="6dp"
+        android:contentDescription="Partner durumu"
+        android:src="@drawable/ic_widget_partner_kokina_dim"
+        android:visibility="gone" />
 </LinearLayout>

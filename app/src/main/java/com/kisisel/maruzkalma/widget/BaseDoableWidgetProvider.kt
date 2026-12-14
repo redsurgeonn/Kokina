@@ -13,6 +13,9 @@ import com.kisisel.maruzkalma.MainActivity
 import com.kisisel.maruzkalma.MaruzKalmaApp
 import com.kisisel.maruzkalma.R
 import com.kisisel.maruzkalma.domain.model.TaskType
+import com.kisisel.maruzkalma.domain.score.ScoreCalculator
+import com.kisisel.maruzkalma.domain.sync.SharedCompletionMatcher
+import com.kisisel.maruzkalma.domain.util.DateKeyProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,6 +106,49 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
                     pendingResult.finish()
                 }
             }
+            return
+        }
+
+        if (clickKind == CLICK_SHARED_STATUS) {
+            val itemId = intent.getStringExtra(EXTRA_SHARED_ITEM_ID)?.takeIf { it.isNotBlank() } ?: return
+            val itemType = intent.getStringExtra(EXTRA_SHARED_ITEM_TYPE) ?: SharedCompletionMatcher.ITEM_TYPE_TASK
+            val targetStatus = intent.getStringExtra(EXTRA_SHARED_TARGET_STATUS)
+
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val app = context.applicationContext as MaruzKalmaApp
+                    val todayKey = DateKeyProvider.todayKey()
+                    val res = app.container.socialRepository.setOwnCompletionStatus(
+                        itemId = itemId,
+                        itemType = itemType,
+                        localTodayKey = todayKey,
+                        status = targetStatus
+                    )
+                    if (res.isSuccess) {
+                        val prefs = app.container.preferencesRepository.getPreferencesOnce()
+                        val myUid = prefs.supabaseConfig.userId
+                        if (prefs.supabaseConfig.isAuthenticated && myUid.isNotBlank()) {
+                            val tasksById = app.container.exposureRepository.getActiveTasksOnce().associateBy { it.id }
+                            val todayLogs = app.container.database.taskLogDao().getLogsForDateOnce(todayKey)
+                            val personalScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
+                            val sharedScore = SharedCompletionMatcher.dailyScoreForMyCompletions(
+                                state = app.container.socialRepository.socialState.value,
+                                myUserId = myUid,
+                                localTodayKey = todayKey
+                            )
+                            app.container.socialRepository.syncProfileStatsNow(
+                                dailyPoints = personalScore + sharedScore,
+                                dailyTarget = prefs.dailyScoreTarget,
+                                isOffDay = prefs.isOffDayMode,
+                                statsDate = todayKey
+                            )
+                        }
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
         }
     }
 
@@ -111,7 +157,11 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
         const val EXTRA_TASK_TYPE = "extra_task_type"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_CLICK_KIND = "extra_click_kind"
+        const val EXTRA_SHARED_ITEM_ID = "extra_shared_item_id"
+        const val EXTRA_SHARED_ITEM_TYPE = "extra_shared_item_type"
+        const val EXTRA_SHARED_TARGET_STATUS = "extra_shared_target_status"
         const val CLICK_TOGGLE_TASK = "toggle_task"
+        const val CLICK_SHARED_STATUS = "shared_status"
         const val CLICK_OPEN_APP = "open_app"
     }
 }

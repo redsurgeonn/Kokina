@@ -1,5 +1,16 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.8.2 — 2026-12-14
+Android sürümü (`versionCode = 22`, `versionName = "1.8.2"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Ana Ekran Widget'larına Ortak Görev & Rutin Desteği (`WidgetRowBuilder`, `WidgetRemoteViewsService`, `BaseDoableWidgetProvider`)**:
+  - **Görevler** ve **Rutinler** ana ekran widget'ları `Room` + `SocialCacheStore` önbelleğinden birleşik beslenir (`item_type == "task"` Görevler'e, `item_type == "routine"` Rutinler'e).
+  - Ortak öğeler kişisel satırlarla aynı stilde görünür; sağ uçta partnerin durumunu gösteren vektörel **mini Kokina** (`status == "done"` iken canlı, aksi halde soluk) yer alır.
+  - Widget üzerinden doğrudan ortak öğe **Tik (`done`)** ve **Pas (`skipped`)** etkileşimi eklendi; `SocialCacheStore` anında güncellenir ve `goAsync()` üzerinden Supabase `shared_completions` + `profiles` puan senkronu tetiklenir.
+  - `SocialRepository` önbelleği güncellendiğinde `WidgetUpdater.refreshAll` otomatik tetiklenerek ana ekran widget'ları anında yenilenir.
+  - `WidgetRowBuilderTest` birim testi eklendi.
+
 ## v1.8.1 — 2026-12-14
 Android hata düzeltme sürümü (`versionCode = 21`, `versionName = "1.8.1"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

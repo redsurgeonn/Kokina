@@ -17,7 +17,8 @@ import java.time.Instant
 class SocialRepository(
     private val cacheStore: SocialCacheStore,
     private val syncManager: KokinaSyncManager,
-    private val socialClient: SupabaseSocialClient = SupabaseSocialClient()
+    private val socialClient: SupabaseSocialClient = SupabaseSocialClient(),
+    private val onCacheUpdated: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + BackgroundSyncDispatcher.dispatcher)
     private val refreshMutex = Mutex()
@@ -119,9 +120,14 @@ class SocialRepository(
             sharedCompletions = completions,
             lastSyncedAtMillis = System.currentTimeMillis()
         )
-        _socialState.value = updated
-        cacheStore.write(updated)
+        commitState(updated)
         Result.success(updated)
+    }
+
+    private suspend fun commitState(state: SocialCacheState) {
+        _socialState.value = state
+        cacheStore.write(state)
+        onCacheUpdated?.invoke()
     }
 
     fun triggerRefreshAsync() {
@@ -132,8 +138,7 @@ class SocialRepository(
         profileStatsSyncJob?.cancel()
         profileStatsSyncJob = null
         lastSyncedStatsSignature = null
-        _socialState.value = SocialCacheState()
-        cacheStore.clear()
+        commitState(SocialCacheState())
     }
 
     fun scheduleDebouncedProfileStatsSync(
@@ -151,41 +156,53 @@ class SocialRepository(
         profileStatsSyncJob?.cancel()
         profileStatsSyncJob = scope.launch {
             delay(1_200L)
-            val config = syncManager.getFreshSupabaseConfig() ?: return@launch
-            val updatedAtIso = Instant.now().toString()
-            val res = socialClient.updateOwnProfileStats(
-                rawUrl = config.projectUrl,
-                publishableKey = config.publishableKey,
-                accessToken = config.accessToken,
-                userId = config.userId,
-                dailyPoints = normalizedPoints,
-                dailyTarget = normalizedTarget,
-                isOffDay = isOffDay,
-                statsDate = statsDate,
-                updatedAtIso = updatedAtIso
-            )
-            if (res.isSuccess) {
-                lastSyncedStatsSignature = signature
-                val prev = _socialState.value
-                val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
-                if (baseProfile != null) {
-                    val updatedProfile = baseProfile.copy(
-                        dailyPoints = normalizedPoints,
-                        dailyTarget = normalizedTarget,
-                        isOffDay = isOffDay,
-                        statsDate = statsDate,
-                        updatedAt = updatedAtIso
-                    )
-                    val updatedMap = prev.profilesById.toMutableMap().apply {
-                        put(config.userId, updatedProfile)
-                    }
-                    val next = prev.copy(
-                        myProfile = updatedProfile,
-                        profilesById = updatedMap
-                    )
-                    _socialState.value = next
-                    cacheStore.write(next)
+            syncProfileStatsNow(normalizedPoints, normalizedTarget, isOffDay, statsDate)
+        }
+    }
+
+    suspend fun syncProfileStatsNow(
+        dailyPoints: Int,
+        dailyTarget: Int,
+        isOffDay: Boolean,
+        statsDate: String
+    ) {
+        if (statsDate.isBlank()) return
+        val normalizedPoints = dailyPoints.coerceAtLeast(0)
+        val normalizedTarget = dailyTarget.coerceAtLeast(1)
+        val signature = "$normalizedPoints|$normalizedTarget|$isOffDay|$statsDate"
+        val config = syncManager.getFreshSupabaseConfig() ?: return
+        val updatedAtIso = Instant.now().toString()
+        val res = socialClient.updateOwnProfileStats(
+            rawUrl = config.projectUrl,
+            publishableKey = config.publishableKey,
+            accessToken = config.accessToken,
+            userId = config.userId,
+            dailyPoints = normalizedPoints,
+            dailyTarget = normalizedTarget,
+            isOffDay = isOffDay,
+            statsDate = statsDate,
+            updatedAtIso = updatedAtIso
+        )
+        if (res.isSuccess) {
+            lastSyncedStatsSignature = signature
+            val prev = _socialState.value
+            val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
+            if (baseProfile != null) {
+                val updatedProfile = baseProfile.copy(
+                    dailyPoints = normalizedPoints,
+                    dailyTarget = normalizedTarget,
+                    isOffDay = isOffDay,
+                    statsDate = statsDate,
+                    updatedAt = updatedAtIso
+                )
+                val updatedMap = prev.profilesById.toMutableMap().apply {
+                    put(config.userId, updatedProfile)
                 }
+                val next = prev.copy(
+                    myProfile = updatedProfile,
+                    profilesById = updatedMap
+                )
+                commitState(next)
             }
         }
     }
@@ -276,8 +293,7 @@ class SocialRepository(
             sharedItems = previous.sharedItems.filterNot { it.id == itemId },
             sharedCompletions = previous.sharedCompletions.filterNot { it.itemId == itemId }
         )
-        _socialState.value = optimistic
-        cacheStore.write(optimistic)
+        commitState(optimistic)
 
         return socialClient.deleteSharedItem(
             rawUrl = config.projectUrl,
@@ -285,8 +301,7 @@ class SocialRepository(
             accessToken = config.accessToken,
             itemId = itemId
         ).onFailure {
-            _socialState.value = previous
-            cacheStore.write(previous)
+            commitState(previous)
         }.onSuccess {
             refreshAll()
         }
@@ -312,8 +327,7 @@ class SocialRepository(
             loggedDateKey = localTodayKey
         )
         val optimistic = previous.copy(sharedCompletions = updatedCompletions)
-        _socialState.value = optimistic
-        cacheStore.write(optimistic)
+        commitState(optimistic)
 
         val remoteRes = if (status != null) {
             socialClient.upsertSharedCompletion(
@@ -339,8 +353,7 @@ class SocialRepository(
         return remoteRes.fold(
             onSuccess = { Result.success(Unit) },
             onFailure = { err ->
-                _socialState.value = previous
-                cacheStore.write(previous)
+                commitState(previous)
                 Result.failure(err)
             }
         )

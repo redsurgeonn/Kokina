@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma.domain.sync
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -171,5 +172,165 @@ class SocialAndOtpLogicTest {
         assertFalse(stillCompleted)
         assertTrue(afterRemove.any { it.itemId == "item-task" && it.userId == partner })
         assertFalse(afterRemove.any { it.itemId == "item-task" && it.userId == me })
+    }
+
+    @Test
+    fun `stale stats_date resets friend dailyPoints and isOffDay while retaining target`() {
+        val staleProfile = UserProfile(
+            id = "f-1",
+            displayName = "Deniz",
+            friendCode = "AB1-CD2",
+            dailyPoints = 140,
+            dailyTarget = 200,
+            isOffDay = true,
+            statsDate = "2026-12-13"
+        )
+        val stale = ProfileStatsNormalizer.effectiveStatsForDate(staleProfile, "2026-12-14")
+        assertEquals(0, stale.dailyPoints)
+        assertEquals(200, stale.dailyTarget)
+        assertFalse(stale.isOffDay)
+        assertFalse(stale.isCurrentDay)
+
+        val current = ProfileStatsNormalizer.effectiveStatsForDate(staleProfile, "2026-12-13")
+        assertEquals(140, current.dailyPoints)
+        assertEquals(200, current.dailyTarget)
+        assertTrue(current.isOffDay)
+        assertTrue(current.isCurrentDay)
+
+        val emptyDate = ProfileStatsNormalizer.effectiveStatsForDate(
+            staleProfile.copy(statsDate = ""),
+            "2026-12-14"
+        )
+        assertEquals(0, emptyDate.dailyPoints)
+        assertFalse(emptyDate.isOffDay)
+    }
+
+    @Test
+    fun `profile parser handles stats fields and mascot_config safely`() {
+        val raw = """
+            [
+              {
+                "id": "u-1",
+                "display_name": "Ege",
+                "friend_code": "K7M4P2",
+                "daily_points": 90,
+                "daily_target": 150,
+                "is_off_day": false,
+                "stats_date": "2026-12-14",
+                "mascot_config": {"hat": "beanie", "color_variant": "classic"}
+              },
+              {
+                "id": "u-2",
+                "display_name": "Ada",
+                "friend_code": "A1B2C3",
+                "stats_date": null,
+                "mascot_config": null
+              }
+            ]
+        """.trimIndent()
+        val profiles = SocialJsonParser.parseProfileList(raw)
+        assertEquals(2, profiles.size)
+        assertEquals(90, profiles[0].dailyPoints)
+        assertEquals(150, profiles[0].dailyTarget)
+        assertEquals("beanie", profiles[0].mascotConfig.hat)
+        assertEquals("classic", profiles[0].mascotConfig.colorVariant)
+        assertEquals("", profiles[1].statsDate)
+        assertNull(profiles[1].mascotConfig.hat)
+    }
+
+    @Test
+    fun `shared item done and skipped statuses map accurately without cross-mutating partner`() {
+        val me = "u-me"
+        val partner = "u-partner"
+        val initial = SocialCacheState(
+            profilesById = mapOf(partner to UserProfile(id = partner, displayName = "Deniz")),
+            friendships = listOf(
+                FriendshipRecord(id = "f-1", requesterId = me, addresseeId = partner, status = "accepted")
+            ),
+            sharedItems = listOf(
+                SharedItemRecord(
+                    id = "item-1",
+                    ownerId = me,
+                    partnerId = partner,
+                    title = "Sabah koşusu",
+                    itemType = SharedCompletionMatcher.ITEM_TYPE_ROUTINE
+                ),
+                SharedItemRecord(
+                    id = "item-2",
+                    ownerId = me,
+                    partnerId = partner,
+                    title = "Kargo al",
+                    itemType = SharedCompletionMatcher.ITEM_TYPE_TASK
+                )
+            ),
+            sharedCompletions = listOf(
+                SharedCompletionRecord(
+                    itemId = "item-1",
+                    userId = partner,
+                    completionDate = "2026-12-14",
+                    status = SharedCompletionMatcher.STATUS_SKIPPED
+                ),
+                SharedCompletionRecord(
+                    itemId = "item-2",
+                    userId = partner,
+                    completionDate = SharedCompletionMatcher.TASK_SENTINEL_DATE,
+                    status = SharedCompletionMatcher.STATUS_DONE
+                )
+            )
+        )
+
+        val routines = SharedCompletionMatcher.resolveItems(
+            state = initial,
+            myUserId = me,
+            itemType = SharedCompletionMatcher.ITEM_TYPE_ROUTINE,
+            localTodayKey = "2026-12-14"
+        )
+        assertEquals(SharedCompletionStatus.PENDING, routines[0].myStatus)
+        assertEquals(SharedCompletionStatus.SKIPPED, routines[0].partnerStatus)
+        assertFalse(routines[0].partnerCompleted)
+
+        val tasks = SharedCompletionMatcher.resolveItems(
+            state = initial,
+            myUserId = me,
+            itemType = SharedCompletionMatcher.ITEM_TYPE_TASK,
+            localTodayKey = "2026-12-14"
+        )
+        assertEquals(SharedCompletionStatus.DONE, tasks[0].partnerStatus)
+        assertTrue(tasks[0].partnerCompleted)
+
+        // Set my routine to skipped, then done, then clear -> partner stays untouched
+        val skipped = SharedCompletionMatcher.setLocalStatus(
+            completions = initial.sharedCompletions,
+            itemId = "item-1",
+            userId = me,
+            completionDate = "2026-12-14",
+            status = SharedCompletionMatcher.STATUS_SKIPPED,
+            loggedDateKey = "2026-12-14"
+        )
+        assertEquals(0, SharedCompletionMatcher.dailyScoreForMyCompletions(initial.copy(sharedCompletions = skipped), me, "2026-12-14"))
+
+        val done = SharedCompletionMatcher.setLocalStatus(
+            completions = skipped,
+            itemId = "item-1",
+            userId = me,
+            completionDate = "2026-12-14",
+            status = SharedCompletionMatcher.STATUS_DONE,
+            loggedDateKey = "2026-12-14"
+        )
+        assertEquals(
+            SharedCompletionMatcher.DEFAULT_SHARED_ITEM_SCORE,
+            SharedCompletionMatcher.dailyScoreForMyCompletions(initial.copy(sharedCompletions = done), me, "2026-12-14")
+        )
+        assertTrue(done.any { it.itemId == "item-1" && it.userId == partner && it.status == SharedCompletionMatcher.STATUS_SKIPPED })
+
+        val cleared = SharedCompletionMatcher.setLocalStatus(
+            completions = done,
+            itemId = "item-1",
+            userId = me,
+            completionDate = "2026-12-14",
+            status = null
+        )
+        assertEquals(0, SharedCompletionMatcher.dailyScoreForMyCompletions(initial.copy(sharedCompletions = cleared), me, "2026-12-14"))
+        assertTrue(cleared.any { it.itemId == "item-1" && it.userId == partner })
     }
 }

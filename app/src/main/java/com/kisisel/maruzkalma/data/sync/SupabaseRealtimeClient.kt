@@ -166,7 +166,7 @@ class SupabaseRealtimeClient(
 
     private fun buildSocialPhxJoinMessage(accessToken: String): String {
         val ref = refCounter.incrementAndGet().toString()
-        val tables = listOf("friendships", "shared_items", "shared_completions")
+        val tables = listOf("friendships", "shared_items", "shared_completions", "profiles")
         val filters = tables.map { tableName ->
             buildJsonObject {
                 put("event", "*")
@@ -213,7 +213,7 @@ class SupabaseRealtimeClient(
                 ?: return
 
             val table = dataObj["table"]?.jsonPrimitive?.content.orEmpty()
-            if (table == "friendships" || table == "shared_items" || table == "shared_completions") {
+            if (table == "friendships" || table == "shared_items" || table == "shared_completions" || table == "profiles") {
                 onSocialTableChanged(table)
                 return
             }

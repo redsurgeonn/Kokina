@@ -22,6 +22,9 @@ data class DoableSemanticColors(
     val amberFill: Color,
     val amberEdge: Color,
     val onAmber: Color,
+    val friendsFill: Color,
+    val friendsEdge: Color,
+    val onFriends: Color,
     val offDay: Color,
     val offDayEdge: Color,
     val onOffDay: Color
@@ -55,6 +58,9 @@ val LocalSemanticColors = staticCompositionLocalOf {
         amberFill = AmberDarkFill,
         amberEdge = AmberDarkEdge,
         onAmber = AmberDarkOn,
+        friendsFill = FriendsCoralDarkFill,
+        friendsEdge = FriendsCoralDarkEdge,
+        onFriends = FriendsCoralDarkOn,
         offDay = OffDayPurpleDarkFill,
         offDayEdge = OffDayPurpleDarkEdge,
         onOffDay = OffDayPurpleDarkOn
@@ -97,6 +103,9 @@ fun MaruzKalmaTheme(
             amberFill = AmberDarkFill,
             amberEdge = AmberDarkEdge,
             onAmber = AmberDarkOn,
+            friendsFill = FriendsCoralDarkFill,
+            friendsEdge = FriendsCoralDarkEdge,
+            onFriends = FriendsCoralDarkOn,
             offDay = OffDayPurpleDarkFill,
             offDayEdge = OffDayPurpleDarkEdge,
             onOffDay = OffDayPurpleDarkOn
@@ -112,6 +121,9 @@ fun MaruzKalmaTheme(
             amberFill = AmberLightFill,
             amberEdge = AmberLightEdge,
             onAmber = AmberLightOn,
+            friendsFill = FriendsCoralLightFill,
+            friendsEdge = FriendsCoralLightEdge,
+            onFriends = FriendsCoralLightOn,
             offDay = OffDayPurpleLightFill,
             offDayEdge = OffDayPurpleLightEdge,
             onOffDay = OffDayPurpleLightOn

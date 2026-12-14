@@ -11,12 +11,14 @@ import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
 import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
+import com.kisisel.maruzkalma.domain.sync.UserProfile
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
 
 enum class HomeTab(val labelTr: String, val taskType: TaskType?) {
     TASKS("Görevler", TaskType.ONE_TIME),
     ROUTINES("Rutinler", TaskType.DAILY_ROUTINE),
-    FOCUS("Odak", null)
+    FOCUS("Odak", null),
+    FRIENDS("Arkadaşlar", null)
 }
 
 data class TodayHandledTask(
@@ -74,7 +76,11 @@ data class HomeUiState(
     val mascotGravityEnabled: Boolean = true,
     val winterSnowEnabled: Boolean = false,
     val isSignedIn: Boolean = false,
+    val myProfile: UserProfile? = null,
     val acceptedFriends: List<ResolvedFriend> = emptyList(),
+    val incomingFriendRequests: List<ResolvedFriend> = emptyList(),
+    val outgoingFriendRequests: List<ResolvedFriend> = emptyList(),
+    val isSocialBusy: Boolean = false,
     val sharedTasks: List<ResolvedSharedItem> = emptyList(),
     val sharedRoutines: List<ResolvedSharedItem> = emptyList()
 )

@@ -39,8 +39,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -68,6 +70,21 @@ class HomeViewModel(
             syncManager.syncAppliedEvents.collect {
                 reconcilePendingEvaluationDialogAfterSync()
             }
+        }
+        viewModelScope.launch {
+            uiState
+                .map { s -> ProfileSyncSnapshot(s.isSignedIn, s.todayScore, s.dailyScoreTarget, s.isOffDayMode, s.currentDateKey) }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    if (snap.isSignedIn && snap.dateKey.isNotBlank()) {
+                        socialRepository.scheduleDebouncedProfileStatsSync(
+                            dailyPoints = snap.todayScore,
+                            dailyTarget = snap.dailyTarget,
+                            isOffDay = snap.isOffDay,
+                            statsDate = snap.dateKey
+                        )
+                    }
+                }
         }
     }
 
@@ -113,8 +130,16 @@ class HomeViewModel(
         val dialogs = values[9] as DialogState
         val socialState = values[10] as SocialCacheState
 
+        val myUid = prefs.supabaseConfig.userId
+        val isSignedIn = prefs.supabaseConfig.isAuthenticated
         val tasksById = allActiveTasks.associateBy { it.id }
-        val todayScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
+        val personalScore = ScoreCalculator.totalScoreForLogs(todayLogs, tasksById)
+        val sharedScore = if (isSignedIn) {
+            SharedCompletionMatcher.dailyScoreForMyCompletions(socialState, myUid, dateKey)
+        } else {
+            0
+        }
+        val todayScore = personalScore + sharedScore
         val latestLogByTaskId = todayLogs.associateBy { it.taskId }
         val isOffDay = prefs.isOffDayMode
 
@@ -146,10 +171,18 @@ class HomeViewModel(
             currentVersion = BuildConfig.VERSION_NAME
         ) && prefs.updateCache.latestReleaseUrl.isNotBlank()
 
-        val myUid = prefs.supabaseConfig.userId
-        val isSignedIn = prefs.supabaseConfig.isAuthenticated
         val acceptedFriends = if (isSignedIn) {
             SharedCompletionMatcher.resolveAcceptedFriends(socialState, myUid)
+        } else {
+            emptyList()
+        }
+        val incomingRequests = if (isSignedIn) {
+            SharedCompletionMatcher.resolveIncomingRequests(socialState, myUid)
+        } else {
+            emptyList()
+        }
+        val outgoingRequests = if (isSignedIn) {
+            SharedCompletionMatcher.resolveOutgoingRequests(socialState, myUid)
         } else {
             emptyList()
         }
@@ -202,7 +235,11 @@ class HomeViewModel(
             mascotGravityEnabled = prefs.mascotGravityEnabled,
             winterSnowEnabled = prefs.winterSnowEnabled,
             isSignedIn = isSignedIn,
+            myProfile = if (isSignedIn) socialState.myProfile else null,
             acceptedFriends = acceptedFriends,
+            incomingFriendRequests = incomingRequests,
+            outgoingFriendRequests = outgoingRequests,
+            isSocialBusy = dialogs.isSocialBusy,
             sharedTasks = sharedTasks,
             sharedRoutines = sharedRoutines
         )
@@ -594,17 +631,102 @@ class HomeViewModel(
         }
     }
 
-    fun toggleSharedItemCompletion(item: ResolvedSharedItem) {
+    fun completeSharedItem(item: ResolvedSharedItem) {
         viewModelScope.launch {
-            val res = socialRepository.toggleOwnCompletion(
+            val res = socialRepository.setOwnCompletionStatus(
                 itemId = item.item.id,
                 itemType = item.item.itemType,
-                localTodayKey = currentDateKeyFlow.value
+                localTodayKey = currentDateKeyFlow.value,
+                status = SharedCompletionMatcher.STATUS_DONE
+            )
+            res.fold(
+                onSuccess = {
+                    showIslandBanner(
+                        IslandBanner.Completed("Tamamlandı • +${SharedCompletionMatcher.DEFAULT_SHARED_ITEM_SCORE}p"),
+                        3_000L
+                    )
+                },
+                onFailure = { err ->
+                    showSnackbar(err.message ?: "Ortak öğe tamamlanamadı.")
+                }
+            )
+        }
+    }
+
+    fun skipSharedItem(item: ResolvedSharedItem) {
+        viewModelScope.launch {
+            val res = socialRepository.setOwnCompletionStatus(
+                itemId = item.item.id,
+                itemType = item.item.itemType,
+                localTodayKey = currentDateKeyFlow.value,
+                status = SharedCompletionMatcher.STATUS_SKIPPED
+            )
+            res.fold(
+                onSuccess = {
+                    showIslandBanner(
+                        IslandBanner.Skipped(showOffDayAction = !uiState.value.isOffDayMode),
+                        4_500L
+                    )
+                },
+                onFailure = { err ->
+                    showSnackbar(err.message ?: "Ortak öğe pas geçilemedi.")
+                }
+            )
+        }
+    }
+
+    fun clearSharedItemStatus(item: ResolvedSharedItem) {
+        viewModelScope.launch {
+            val res = socialRepository.setOwnCompletionStatus(
+                itemId = item.item.id,
+                itemType = item.item.itemType,
+                localTodayKey = currentDateKeyFlow.value,
+                status = null
             )
             res.onFailure { err ->
-                showSnackbar(err.message ?: "Ortak tik güncellenemedi.")
+                showSnackbar(err.message ?: "Durum geri alınamadı.")
             }
         }
+    }
+
+    fun sendFriendRequest(code: String) {
+        viewModelScope.launch {
+            dialogStateFlow.update { it.copy(isSocialBusy = true) }
+            val res = socialRepository.sendFriendRequestByCode(code)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { it.message ?: "Arkadaş isteği gönderilemedi." }
+            )
+            dialogStateFlow.update { it.copy(isSocialBusy = false, snackbarMessage = msg) }
+        }
+    }
+
+    fun acceptFriendRequest(friendshipId: String) {
+        viewModelScope.launch {
+            dialogStateFlow.update { it.copy(isSocialBusy = true) }
+            val res = socialRepository.acceptFriendRequest(friendshipId)
+            val msg = res.fold(
+                onSuccess = { "Arkadaşlık isteği kabul edildi." },
+                onFailure = { it.message ?: "İstek kabul edilemedi." }
+            )
+            dialogStateFlow.update { it.copy(isSocialBusy = false, snackbarMessage = msg) }
+        }
+    }
+
+    fun removeOrRejectFriendship(friendshipId: String, isReject: Boolean) {
+        viewModelScope.launch {
+            dialogStateFlow.update { it.copy(isSocialBusy = true) }
+            val res = socialRepository.removeOrRejectFriendship(friendshipId)
+            val msg = res.fold(
+                onSuccess = { if (isReject) "İstek reddedildi." else "Arkadaş listesinden çıkarıldı." },
+                onFailure = { it.message ?: "İşlem tamamlanamadı." }
+            )
+            dialogStateFlow.update { it.copy(isSocialBusy = false, snackbarMessage = msg) }
+        }
+    }
+
+    fun showMessage(message: String) {
+        showSnackbar(message)
     }
 
     fun deleteSharedItem(itemId: String) {
@@ -770,10 +892,19 @@ class HomeViewModel(
         dialogStateFlow.update { it.copy(snackbarMessage = message) }
     }
 
+    private data class ProfileSyncSnapshot(
+        val isSignedIn: Boolean,
+        val todayScore: Int,
+        val dailyTarget: Int,
+        val isOffDay: Boolean,
+        val dateKey: String
+    )
+
     private data class DialogState(
         val completeFlow: ActiveCompleteFlow? = null,
         val skipFlow: ActiveSkipFlow? = null,
         val editorFlow: ActiveEditorFlow? = null,
+        val isSocialBusy: Boolean = false,
         val snackbarMessage: String? = null
     )
 }

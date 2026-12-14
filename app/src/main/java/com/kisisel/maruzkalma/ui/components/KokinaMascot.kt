@@ -2,6 +2,9 @@
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -24,12 +27,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kisisel.maruzkalma.domain.mascot.PomPomPhysics
@@ -49,14 +53,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class KokinaMood {
-    CALM,
-    PROUD,
-    FOCUSED,
-    SLEEPY,
-    EMPATHETIC,
-    ROTTEN
-}
+typealias KokinaMood = com.kisisel.maruzkalma.domain.mascot.KokinaMood
 
 /**
  * Kokina maskotu: mat kırmızı meyve (#DC2626), tamamen gövde içinde kalan büyük gözler,
@@ -85,8 +82,8 @@ fun KokinaMascot(
     snowEnabled: Boolean = false,
     reduceMotion: Boolean = false
 ) {
-    // Off-Day kapalıyken Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
-    val effectiveMood = if (mood == KokinaMood.CALM && activeTabIndex == 2) {
+    // Off-Day/Gece/Gururlu dışındaki sakin/sabah durumları Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
+    val effectiveMood = if ((mood == KokinaMood.CALM || mood == KokinaMood.MORNING_FRESH) && activeTabIndex == 2) {
         KokinaMood.FOCUSED
     } else {
         mood
@@ -340,7 +337,82 @@ fun KokinaMascot(
             lastActivity = snowActivitySignal.intValue + wakeSignalProvider()
         }
     }
-    val canBlink = effectiveMood == KokinaMood.CALM || effectiveMood == KokinaMood.EMPATHETIC
+    val canBlink = effectiveMood == KokinaMood.CALM ||
+        effectiveMood == KokinaMood.MORNING_FRESH ||
+        effectiveMood == KokinaMood.FOCUSED ||
+        effectiveMood == KokinaMood.EMPATHETIC
+
+    val moodSpring = spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+    val sleepClosedBlend by animateFloatAsState(
+        targetValue = if (effectiveMood == KokinaMood.SLEEPY) 1f else 0f,
+        animationSpec = moodSpring,
+        label = "kokina_sleep_blend"
+    )
+    val proudArcBlend by animateFloatAsState(
+        targetValue = if (effectiveMood == KokinaMood.PROUD) 1f else 0f,
+        animationSpec = moodSpring,
+        label = "kokina_proud_blend"
+    )
+    val tiredLidDrop by animateFloatAsState(
+        targetValue = if (effectiveMood == KokinaMood.NIGHT_TIRED) 0.48f else 0f,
+        animationSpec = moodSpring,
+        label = "kokina_tired_lid"
+    )
+    val browIntensity by animateFloatAsState(
+        targetValue = if (effectiveMood == KokinaMood.FOCUSED) 1f else 0f,
+        animationSpec = moodSpring,
+        label = "kokina_brow_intensity"
+    )
+    val pupilScaleAnim by animateFloatAsState(
+        targetValue = when (effectiveMood) {
+            KokinaMood.MORNING_FRESH -> 1.14f
+            KokinaMood.NIGHT_TIRED, KokinaMood.ROTTEN -> 0.86f
+            else -> 1.0f
+        },
+        animationSpec = moodSpring,
+        label = "kokina_pupil_scale"
+    )
+    val mouthHalfWidthAnim by animateFloatAsState(
+        targetValue = when (effectiveMood) {
+            KokinaMood.PROUD -> 6.2f
+            KokinaMood.MORNING_FRESH -> 5.6f
+            KokinaMood.FOCUSED, KokinaMood.CALM -> 5.0f
+            KokinaMood.EMPATHETIC -> 4.5f
+            KokinaMood.NIGHT_TIRED -> 3.8f
+            KokinaMood.SLEEPY -> 3.6f
+            KokinaMood.ROTTEN -> 6.5f
+        },
+        animationSpec = moodSpring,
+        label = "kokina_mouth_w"
+    )
+    val mouthBaseYAnim by animateFloatAsState(
+        targetValue = when (effectiveMood) {
+            KokinaMood.PROUD -> 55.5f
+            KokinaMood.MORNING_FRESH -> 56.0f
+            KokinaMood.CALM -> 56.5f
+            KokinaMood.FOCUSED -> 57.0f
+            KokinaMood.EMPATHETIC -> 57.5f
+            KokinaMood.SLEEPY -> 58.0f
+            KokinaMood.NIGHT_TIRED -> 58.2f
+            KokinaMood.ROTTEN -> 61.5f
+        },
+        animationSpec = moodSpring,
+        label = "kokina_mouth_base_y"
+    )
+    val mouthControlYAnim by animateFloatAsState(
+        targetValue = when (effectiveMood) {
+            KokinaMood.PROUD -> 63.0f
+            KokinaMood.MORNING_FRESH -> 62.2f
+            KokinaMood.CALM -> 61.5f
+            KokinaMood.FOCUSED -> 61.2f
+            KokinaMood.SLEEPY -> 60.2f
+            KokinaMood.EMPATHETIC -> 59.8f
+            KokinaMood.NIGHT_TIRED -> 59.2f
+            KokinaMood.ROTTEN -> 56.5f
+        },
+        animationSpec = moodSpring,
+        label = "kokina_mouth_ctrl_y"
+    )
 
     // LTPO uyumlu göz kırpma: 3–5 sn rastgele aralıklarla bir kez kırpar, sonra tamamen uyur.
     LaunchedEffect(canBlink, isForeground) {
@@ -533,46 +605,8 @@ fun KokinaMascot(
                 drawCircle(color = eyeWhite, radius = innerEyeRadius, center = leftEyeCenter)
                 drawCircle(color = eyeWhite, radius = innerEyeRadius, center = rightEyeCenter)
 
-                when (effectiveMood) {
-                    KokinaMood.PROUD -> {
-                        for (idx in 0..1) {
-                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
-                            eyeArcPath.reset()
-                            eyeArcPath.moveTo(center.x - px(4.8f), center.y + px(1.5f))
-                            eyeArcPath.quadraticTo(
-                                center.x,
-                                center.y - px(4.6f),
-                                center.x + px(4.8f),
-                                center.y + px(1.5f)
-                            )
-                            drawPath(
-                                path = eyeArcPath,
-                                color = inkBlack,
-                                style = Stroke(width = px(2.8f), cap = StrokeCap.Round)
-                            )
-                        }
-                    }
-
-                    KokinaMood.SLEEPY -> {
-                        for (idx in 0..1) {
-                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
-                            drawCircle(
-                                color = inkBlack,
-                                radius = px(3.4f),
-                                center = Offset(center.x, center.y + px(1.8f))
-                            )
-                            drawArc(
-                                color = inkBlack,
-                                startAngle = 180f,
-                                sweepAngle = 180f,
-                                useCenter = true,
-                                topLeft = Offset(center.x - innerEyeRadius, center.y - innerEyeRadius),
-                                size = Size(innerEyeRadius * 2f, innerEyeRadius * 1.9f)
-                            )
-                        }
-                    }
-
-                    KokinaMood.ROTTEN -> {
+                when {
+                    isRotten -> {
                         for (idx in 0..1) {
                             val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                             val offsetDx = if (idx == 0) px(-1.2f) else px(1.4f)
@@ -603,6 +637,47 @@ fun KokinaMascot(
                         }
                     }
 
+                    proudArcBlend > 0.55f -> {
+                        val arcAlpha = ((proudArcBlend - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(center.x - px(4.8f), center.y + px(1.6f))
+                            eyeArcPath.quadraticTo(
+                                center.x,
+                                center.y - px(4.8f),
+                                center.x + px(4.8f),
+                                center.y + px(1.6f)
+                            )
+                            drawPath(
+                                path = eyeArcPath,
+                                color = inkBlack.copy(alpha = arcAlpha),
+                                style = Stroke(width = px(2.8f), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+
+                    sleepClosedBlend > 0.55f -> {
+                        val sleepAlpha = ((sleepClosedBlend - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                        for (idx in 0..1) {
+                            val center = if (idx == 0) leftEyeCenter else rightEyeCenter
+                            // Huzurlu kapalı U dinlenme göz çizgisi
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(center.x - px(4.6f), center.y - px(0.4f))
+                            eyeArcPath.quadraticTo(
+                                center.x,
+                                center.y + px(4.2f),
+                                center.x + px(4.6f),
+                                center.y - px(0.4f)
+                            )
+                            drawPath(
+                                path = eyeArcPath,
+                                color = inkBlack.copy(alpha = sleepAlpha),
+                                style = Stroke(width = px(2.7f), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+
                     else -> {
                         val naturalDx: Float
                         val naturalDy: Float
@@ -612,6 +687,12 @@ fun KokinaMascot(
                             }
                             KokinaMood.EMPATHETIC -> {
                                 naturalDx = 0f; naturalDy = px(0.8f)
+                            }
+                            KokinaMood.NIGHT_TIRED -> {
+                                naturalDx = 0f; naturalDy = px(1.5f)
+                            }
+                            KokinaMood.MORNING_FRESH -> {
+                                naturalDx = px(0.8f); naturalDy = px(-1.0f)
                             }
                             else -> {
                                 naturalDx = px(1.2f); naturalDy = px(-0.8f)
@@ -628,24 +709,32 @@ fun KokinaMascot(
 
                         val dx = (radius * cos(angle) + px(eyeSwipeUnits)).coerceIn(-px(3.9f), px(3.9f))
                         val dy = radius * sin(angle)
+                        val scaledPupilRadius = pupilRadius * pupilScaleAnim
 
                         for (idx in 0..1) {
                             val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                             val pupilCenter = Offset(center.x + dx, center.y + dy)
-                            drawCircle(color = inkBlack, radius = pupilRadius, center = pupilCenter)
+                            drawCircle(color = inkBlack, radius = scaledPupilRadius, center = pupilCenter)
                             drawCircle(
                                 color = eyeWhite,
-                                radius = px(1.55f),
+                                radius = px(1.55f) * pupilScaleAnim,
                                 center = Offset(pupilCenter.x + px(1.65f), pupilCenter.y - px(1.65f))
                             )
+                            if (effectiveMood == KokinaMood.MORNING_FRESH) {
+                                drawCircle(
+                                    color = eyeWhite,
+                                    radius = px(0.85f),
+                                    center = Offset(pupilCenter.x - px(1.4f), pupilCenter.y + px(1.4f))
+                                )
+                            }
                         }
 
-                        if (effectiveMood == KokinaMood.FOCUSED) {
+                        if (browIntensity > 0.02f) {
                             for (idx in 0..1) {
                                 val center = if (idx == 0) leftEyeCenter else rightEyeCenter
-                                val tilt = if (idx == 0) px(0.7f) else px(-0.7f)
+                                val tilt = if (idx == 0) px(0.75f) else px(-0.75f)
                                 drawLine(
-                                    color = inkBlack,
+                                    color = inkBlack.copy(alpha = browIntensity.coerceIn(0f, 1f)),
                                     start = Offset(center.x - px(6.5f), center.y - px(4.4f) - tilt),
                                     end = Offset(center.x + px(6.5f), center.y - px(4.4f) + tilt),
                                     strokeWidth = px(2.6f),
@@ -654,17 +743,30 @@ fun KokinaMascot(
                             }
                         }
 
-                        if (blink > 0.001f) {
+                        // Gece yorgunu yarı inik göz kapağı veya anlık göz kırpma
+                        val effectiveLid = maxOf(tiredLidDrop, blink)
+                        if (effectiveLid > 0.005f) {
                             for (idx in 0..1) {
                                 val center = if (idx == 0) leftEyeCenter else rightEyeCenter
                                 eyeClipPath.reset()
                                 eyeClipPath.addOval(Rect(center = center, radius = innerEyeRadius))
                                 clipPath(eyeClipPath, ClipOp.Intersect) {
+                                    val lidH = innerEyeRadius * 2f * effectiveLid.coerceIn(0f, 1f)
                                     drawRect(
-                                        color = inkBlack,
+                                        color = if (tiredLidDrop > blink) berryColor else inkBlack,
                                         topLeft = Offset(center.x - innerEyeRadius, center.y - innerEyeRadius),
-                                        size = Size(innerEyeRadius * 2f, innerEyeRadius * 2f * blink)
+                                        size = Size(innerEyeRadius * 2f, lidH)
                                     )
+                                    if (tiredLidDrop > blink) {
+                                        val lidY = center.y - innerEyeRadius + lidH
+                                        drawLine(
+                                            color = inkBlack,
+                                            start = Offset(center.x - innerEyeRadius, lidY),
+                                            end = Offset(center.x + innerEyeRadius, lidY),
+                                            strokeWidth = px(2.4f),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -672,31 +774,21 @@ fun KokinaMascot(
                 }
 
                 mouthPath.reset()
-                when (effectiveMood) {
-                    KokinaMood.FOCUSED -> {
-                        mouthPath.moveTo(px(46f), px(57.5f))
-                        mouthPath.lineTo(px(54f), px(57.5f))
-                    }
-                    KokinaMood.EMPATHETIC -> {
-                        mouthPath.moveTo(px(45.5f), px(57.5f))
-                        mouthPath.quadraticTo(px(50f), px(59.8f), px(54.5f), px(57.5f))
-                    }
-                    KokinaMood.PROUD -> {
-                        mouthPath.moveTo(px(44f), px(55.5f))
-                        mouthPath.quadraticTo(px(50f), px(62.5f), px(56f), px(55.5f))
-                    }
-                    KokinaMood.ROTTEN -> {
-                        mouthPath.moveTo(px(43.5f), px(61.5f))
-                        mouthPath.cubicTo(
-                            px(46.5f), px(56.5f),
-                            px(53.5f), px(56.5f),
-                            px(56.5f), px(61.5f)
-                        )
-                    }
-                    else -> {
-                        mouthPath.moveTo(px(45f), px(56.5f))
-                        mouthPath.quadraticTo(px(50f), px(61.5f), px(55f), px(56.5f))
-                    }
+                if (isRotten) {
+                    mouthPath.moveTo(px(43.5f), px(61.5f))
+                    mouthPath.cubicTo(
+                        px(46.5f), px(56.5f),
+                        px(53.5f), px(56.5f),
+                        px(56.5f), px(61.5f)
+                    )
+                } else {
+                    mouthPath.moveTo(px(50f - mouthHalfWidthAnim), px(mouthBaseYAnim))
+                    mouthPath.quadraticTo(
+                        px(50f),
+                        px(mouthControlYAnim),
+                        px(50f + mouthHalfWidthAnim),
+                        px(mouthBaseYAnim)
+                    )
                 }
                 drawPath(
                     path = mouthPath,
@@ -785,5 +877,83 @@ fun KokinaMascot(
                 }
             }
         }
+    }
+}
+
+/**
+ * Ortak görev ve rutin satırlarının sağında yer alan saf vektörel mini Kokina göstergesi.
+ * Partner tamamlamadığında soluk/mat; tamamladığında canlı parlak kırmızı + zümrüt yeşile 60 FPS yay ile geçer.
+ */
+@Composable
+fun MiniPartnerKokina(
+    isLit: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val litProgress by animateFloatAsState(
+        targetValue = if (isLit) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        label = "mini_partner_kokina_lit"
+    )
+
+    val leftLeafPath = remember { Path() }
+    val rightLeafPath = remember { Path() }
+
+    val dimBerry = Color(0xFF8A6A6A)
+    val litBerry = Color(0xFFDC2626)
+    val dimLeaf = Color(0xFF5E7469)
+    val litLeaf = Color(0xFF2EB872)
+
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            val s = 0.94f + 0.06f * litProgress
+            scaleX = s
+            scaleY = s
+            alpha = 0.38f + 0.62f * litProgress
+        }
+    ) {
+        val w = size.width
+        val h = size.height
+        val s = minOf(w, h) / 100f
+        fun px(v: Float) = v * s
+
+        val berryColor = lerp(dimBerry, litBerry, litProgress)
+        val leafColor = lerp(dimLeaf, litLeaf, litProgress)
+
+        drawLine(
+            color = leafColor,
+            start = Offset(px(50f), px(64f)),
+            end = Offset(px(50f), px(82f)),
+            strokeWidth = px(6.5f),
+            cap = StrokeCap.Round
+        )
+
+        leftLeafPath.reset()
+        leftLeafPath.moveTo(px(50f), px(77f))
+        leftLeafPath.lineTo(px(36f), px(70f))
+        leftLeafPath.lineTo(px(28f), px(77f))
+        leftLeafPath.lineTo(px(16f), px(81f))
+        leftLeafPath.lineTo(px(28f), px(87f))
+        leftLeafPath.lineTo(px(36f), px(92f))
+        leftLeafPath.lineTo(px(50f), px(83f))
+        leftLeafPath.close()
+
+        rightLeafPath.reset()
+        rightLeafPath.moveTo(px(50f), px(77f))
+        rightLeafPath.lineTo(px(64f), px(70f))
+        rightLeafPath.lineTo(px(72f), px(77f))
+        rightLeafPath.lineTo(px(84f), px(81f))
+        rightLeafPath.lineTo(px(72f), px(87f))
+        rightLeafPath.lineTo(px(64f), px(92f))
+        rightLeafPath.lineTo(px(50f), px(83f))
+        rightLeafPath.close()
+
+        drawPath(path = leftLeafPath, color = leafColor)
+        drawPath(path = rightLeafPath, color = leafColor)
+
+        drawCircle(
+            color = berryColor,
+            radius = px(31f),
+            center = Offset(px(50f), px(39f))
+        )
     }
 }

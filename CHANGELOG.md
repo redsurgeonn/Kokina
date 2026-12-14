@@ -1,5 +1,21 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.8.0 — 2026-12-14
+Android sürümü (`versionCode = 20`, `versionName = "1.8.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Ortak Görev & Rutinlerin Birebir Bütünleştirilmesi (`HomeScreen`, `MiniPartnerKokina`)**:
+  - Eski ayrı `"Ortak · İsim"` alt yazılı ve harfli daire rozetli satır kaldırıldı; ortak `routine` öğeleri doğrudan **Rutinler**, ortak `task` öğeleri doğrudan **Görevler** listesinde kişisel kartlarla aynı kart tasarımı, tipografi, hiza ve **Tik (Tamamla) + Pas Geç** mekaniğiyle yer aldı.
+  - Ortak öğede Tik (`status = 'done'`) veya Pas (`status = 'skipped'`) yapıldığında `shared_completions` güncellenir ve günlük Enerji Barı puanına tutarlı şekilde yansır.
+  - Satırın sağında yalnızca partnerin saf vektörel `MiniPartnerKokina` göstergesi yer alır; partner tamamlamadığında soluk/mat görünür, tamamladığında Realtime üzerinden anında parlak kırmızı ve zümrüt yeşile 60 FPS yay ile geçer.
+- **Dinamik Kokina Yüz İfadeleri (`KokinaMoodResolver`, `KokinaMascot`)**:
+  - Off-Day (`SLEEPY`), Gece Yorgunu (`23:00–04:59` `NIGHT_TIRED`), Enerji >= %80 (`PROUD`), Enerji %30–%79 (`FOCUSED`), Sabah Dinç (`05:00–11:59` `MORNING_FRESH`) ve Gün İçi Nötr (`CALM`) öncelik sırasıyla 60 FPS yay geçişli yüz ifadeleri eklendi.
+  - Günlük puan (`daily_points`), hedef (`daily_target`), `is_off_day` ve `stats_date` (`YYYY-MM-DD`) debounced olarak `profiles` tablosuna senkronlanır; `mascot_config` JSON alanı güvenli biçimde ayrıştırılıp saklanır.
+- **Yeni 4. Sekme: Arkadaşlar (`FriendsTabContent`, `FluidFourTabBar`)**:
+  - Ana sekme çubuğu yumuşak **pastel kırmızı** (`#E57373` / `#EC7B7B`) vurgulu 4. **`Arkadaşlar`** sekmesiyle genişletildi (`Görevler` · `Rutinler` · `Odak` · `Arkadaşlar`).
+  - Arkadaş kodu kopyalama, kodla arkadaş ekleme, bekleyen istekler (`Kabul Et` / `Reddet`) ve kabul edilmiş arkadaşlar için günlük puan barı veya `"Off-Day'de"` rozeti + canlı `KokinaMood` maskot kartları eklendi; `profiles` tablosu ön plan Realtime (`ON_RESUME` → `ON_PAUSE`) hattına bağlandı.
+- **Birim Testleri**: `KokinaMoodResolverTest` (öncelik sırası) ile `SocialAndOtpLogicTest` (`stats_date` gün devri sıfırlama, `mascot_config` ayrıştırma ve `done`/`skipped` durum eşleştirmesi) eklendi.
+
 ## v1.7.0 — 2026-12-13
 Android sürümü (`versionCode = 19`, `versionName = "1.7.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

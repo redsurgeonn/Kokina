@@ -44,6 +44,15 @@ val AmberLightFill = Color(0xFFD98A0F)
 val AmberLightEdge = Color(0xFFA36304)
 val AmberLightOn = Color(0xFFFFFFFF)
 
+// Arkadaşlar sekmesi için yumuşak pastel kırmızı
+val FriendsCoralDarkFill = Color(0xFFEC7B7B)
+val FriendsCoralDarkEdge = Color(0xFFB85252)
+val FriendsCoralDarkOn = Color(0xFF2B0A0A)
+
+val FriendsCoralLightFill = Color(0xFFE57373)
+val FriendsCoralLightEdge = Color(0xFFBA4E4E)
+val FriendsCoralLightOn = Color(0xFFFFFFFF)
+
 // Off-Day özel mat mor semantik renkleri (yalnızca Off-Day kapsülü, şeridi ve rozeti)
 val OffDayPurpleDarkFill = Color(0xFF8E72E8)
 val OffDayPurpleDarkEdge = Color(0xFF5E44B5)

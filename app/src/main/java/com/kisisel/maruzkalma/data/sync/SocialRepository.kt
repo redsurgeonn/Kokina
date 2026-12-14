@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.Instant
 
 class SocialRepository(
     private val cacheStore: SocialCacheStore,
@@ -21,6 +22,10 @@ class SocialRepository(
     private val scope = CoroutineScope(SupervisorJob() + BackgroundSyncDispatcher.dispatcher)
     private val refreshMutex = Mutex()
     private var realtimeDebounceJob: Job? = null
+    private var profileStatsSyncJob: Job? = null
+
+    @Volatile
+    private var lastSyncedStatsSignature: String? = null
 
     private val _socialState = MutableStateFlow(cacheStore.readSync())
     val socialState: StateFlow<SocialCacheState> = _socialState.asStateFlow()
@@ -68,7 +73,16 @@ class SocialRepository(
 
         val friendships = friendshipsRes.getOrElse { _socialState.value.friendships }
         val items = itemsRes.getOrElse { _socialState.value.sharedItems }
-        val completions = completionsRes.getOrElse { _socialState.value.sharedCompletions }
+        val prevLoggedByKey = _socialState.value.sharedCompletions
+            .associateBy { "${it.itemId}|${it.userId}|${it.completionDate}" }
+        val completions = completionsRes.getOrElse { _socialState.value.sharedCompletions }.map { row ->
+            if (row.loggedDateKey.isBlank()) {
+                val prevKey = prevLoggedByKey["${row.itemId}|${row.userId}|${row.completionDate}"]?.loggedDateKey.orEmpty()
+                if (prevKey.isNotBlank()) row.copy(loggedDateKey = prevKey) else row
+            } else {
+                row
+            }
+        }
 
         val relatedUserIds = buildSet {
             add(config.userId)
@@ -115,8 +129,65 @@ class SocialRepository(
     }
 
     suspend fun clearLocalCache() {
+        profileStatsSyncJob?.cancel()
+        profileStatsSyncJob = null
+        lastSyncedStatsSignature = null
         _socialState.value = SocialCacheState()
         cacheStore.clear()
+    }
+
+    fun scheduleDebouncedProfileStatsSync(
+        dailyPoints: Int,
+        dailyTarget: Int,
+        isOffDay: Boolean,
+        statsDate: String
+    ) {
+        if (statsDate.isBlank()) return
+        val normalizedPoints = dailyPoints.coerceAtLeast(0)
+        val normalizedTarget = dailyTarget.coerceAtLeast(1)
+        val signature = "$normalizedPoints|$normalizedTarget|$isOffDay|$statsDate"
+        if (signature == lastSyncedStatsSignature) return
+
+        profileStatsSyncJob?.cancel()
+        profileStatsSyncJob = scope.launch {
+            delay(1_200L)
+            val config = syncManager.getFreshSupabaseConfig() ?: return@launch
+            val updatedAtIso = Instant.now().toString()
+            val res = socialClient.updateOwnProfileStats(
+                rawUrl = config.projectUrl,
+                publishableKey = config.publishableKey,
+                accessToken = config.accessToken,
+                userId = config.userId,
+                dailyPoints = normalizedPoints,
+                dailyTarget = normalizedTarget,
+                isOffDay = isOffDay,
+                statsDate = statsDate,
+                updatedAtIso = updatedAtIso
+            )
+            if (res.isSuccess) {
+                lastSyncedStatsSignature = signature
+                val prev = _socialState.value
+                val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
+                if (baseProfile != null) {
+                    val updatedProfile = baseProfile.copy(
+                        dailyPoints = normalizedPoints,
+                        dailyTarget = normalizedTarget,
+                        isOffDay = isOffDay,
+                        statsDate = statsDate,
+                        updatedAt = updatedAtIso
+                    )
+                    val updatedMap = prev.profilesById.toMutableMap().apply {
+                        put(config.userId, updatedProfile)
+                    }
+                    val next = prev.copy(
+                        myProfile = updatedProfile,
+                        profilesById = updatedMap
+                    )
+                    _socialState.value = next
+                    cacheStore.write(next)
+                }
+            }
+        }
     }
 
     suspend fun sendFriendRequestByCode(rawCode: String): Result<String> {
@@ -221,34 +292,38 @@ class SocialRepository(
         }
     }
 
-    suspend fun toggleOwnCompletion(
+    suspend fun setOwnCompletionStatus(
         itemId: String,
         itemType: String,
-        localTodayKey: String
-    ): Result<Boolean> {
+        localTodayKey: String,
+        status: String?
+    ): Result<Unit> {
         val config = syncManager.getFreshSupabaseConfig()
             ?: return Result.failure(IllegalStateException("Oturum açık değil."))
         val dateKey = SharedCompletionMatcher.completionDateFor(itemType, localTodayKey)
 
         val previous = _socialState.value
-        val (updatedCompletions, isNowCompleted) = SharedCompletionMatcher.toggleLocalCompletion(
+        val updatedCompletions = SharedCompletionMatcher.setLocalStatus(
             completions = previous.sharedCompletions,
             itemId = itemId,
             userId = config.userId,
-            completionDate = dateKey
+            completionDate = dateKey,
+            status = status,
+            loggedDateKey = localTodayKey
         )
         val optimistic = previous.copy(sharedCompletions = updatedCompletions)
         _socialState.value = optimistic
         cacheStore.write(optimistic)
 
-        val remoteRes = if (isNowCompleted) {
-            socialClient.insertSharedCompletion(
+        val remoteRes = if (status != null) {
+            socialClient.upsertSharedCompletion(
                 rawUrl = config.projectUrl,
                 publishableKey = config.publishableKey,
                 accessToken = config.accessToken,
                 itemId = itemId,
                 userId = config.userId,
-                completionDate = dateKey
+                completionDate = dateKey,
+                status = status
             )
         } else {
             socialClient.deleteSharedCompletion(
@@ -262,12 +337,32 @@ class SocialRepository(
         }
 
         return remoteRes.fold(
-            onSuccess = { Result.success(isNowCompleted) },
+            onSuccess = { Result.success(Unit) },
             onFailure = { err ->
                 _socialState.value = previous
                 cacheStore.write(previous)
                 Result.failure(err)
             }
         )
+    }
+
+    suspend fun toggleOwnCompletion(
+        itemId: String,
+        itemType: String,
+        localTodayKey: String
+    ): Result<Boolean> {
+        val config = syncManager.getFreshSupabaseConfig()
+            ?: return Result.failure(IllegalStateException("Oturum açık değil."))
+        val dateKey = SharedCompletionMatcher.completionDateFor(itemType, localTodayKey)
+        val alreadyDone = _socialState.value.sharedCompletions.any {
+            it.itemId == itemId &&
+                it.userId == config.userId &&
+                it.completionDate == dateKey &&
+                SharedCompletionMatcher.parseStatus(it.status) ==
+                com.kisisel.maruzkalma.domain.sync.SharedCompletionStatus.DONE
+        }
+        val targetStatus = if (alreadyDone) null else SharedCompletionMatcher.STATUS_DONE
+        return setOwnCompletionStatus(itemId, itemType, localTodayKey, targetStatus)
+            .map { !alreadyDone }
     }
 }

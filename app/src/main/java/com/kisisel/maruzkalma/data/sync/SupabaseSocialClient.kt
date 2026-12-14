@@ -2,6 +2,7 @@ package com.kisisel.maruzkalma.data.sync
 
 import com.kisisel.maruzkalma.domain.sync.FriendCodeFormatter
 import com.kisisel.maruzkalma.domain.sync.FriendshipRecord
+import com.kisisel.maruzkalma.domain.sync.SharedCompletionMatcher
 import com.kisisel.maruzkalma.domain.sync.SharedCompletionRecord
 import com.kisisel.maruzkalma.domain.sync.SharedItemRecord
 import com.kisisel.maruzkalma.domain.sync.SocialJsonParser
@@ -46,6 +47,46 @@ class SupabaseSocialClient(
             val uid = URLEncoder.encode(userId, "UTF-8")
             val body = executeGet("$root/rest/v1/profiles?id=eq.$uid&select=*", publishableKey, accessToken)
             SocialJsonParser.parseProfileList(body).firstOrNull()
+        }
+    }
+
+    suspend fun updateOwnProfileStats(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        userId: String,
+        dailyPoints: Int,
+        dailyTarget: Int,
+        isOffDay: Boolean,
+        statsDate: String,
+        updatedAtIso: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val uid = URLEncoder.encode(userId, "UTF-8")
+            val payload = buildJsonObject {
+                put("daily_points", dailyPoints.coerceAtLeast(0))
+                put("daily_target", dailyTarget.coerceAtLeast(1))
+                put("is_off_day", isOffDay)
+                put("stats_date", statsDate)
+                put("updated_at", updatedAtIso)
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/rest/v1/profiles?id=eq.$uid")
+                .header("apikey", publishableKey.trim())
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json")
+                .header("Prefer", "return=minimal")
+                .patch(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractError(body, "Profil istatistikleri güncellenemedi (HTTP ${resp.code})"))
+                }
+            }
         }
     }
 
@@ -371,16 +412,20 @@ class SupabaseSocialClient(
         }
     }
 
-    suspend fun insertSharedCompletion(
+    suspend fun upsertSharedCompletion(
         rawUrl: String,
         publishableKey: String,
         accessToken: String,
         itemId: String,
         userId: String,
-        completionDate: String
+        completionDate: String,
+        status: String = SharedCompletionMatcher.STATUS_DONE
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val encItem = URLEncoder.encode(itemId, "UTF-8")
+            val encUser = URLEncoder.encode(userId, "UTF-8")
+            val encDate = URLEncoder.encode(completionDate, "UTF-8")
             val cols = listOf(completionItemCol, if (completionItemCol == "item_id") "shared_item_id" else "item_id")
             var lastError = "Tamamlama kaydedilemedi."
             for (col in cols) {
@@ -388,10 +433,12 @@ class SupabaseSocialClient(
                     put(col, itemId)
                     put("user_id", userId)
                     put("completion_date", completionDate)
+                    put("status", status)
                 }.toString()
 
+                val upsertUrl = "$root/rest/v1/shared_completions?on_conflict=$col,user_id,completion_date"
                 val request = Request.Builder()
-                    .url("$root/rest/v1/shared_completions")
+                    .url(upsertUrl)
                     .header("apikey", publishableKey.trim())
                     .header("Authorization", "Bearer $accessToken")
                     .header("Content-Type", "application/json")
@@ -401,9 +448,60 @@ class SupabaseSocialClient(
 
                 httpClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful || resp.code == 409 || body.contains("23505")) {
+                    if (resp.isSuccessful) {
                         completionItemCol = col
                         return@runCatching
+                    }
+                    if (resp.code == 409 || body.contains("23505")) {
+                        // Satır zaten varsa status'u PATCH ile güncelle
+                        val patchPayload = buildJsonObject { put("status", status) }.toString()
+                        val patchReq = Request.Builder()
+                            .url("$root/rest/v1/shared_completions?$col=eq.$encItem&user_id=eq.$encUser&completion_date=eq.$encDate")
+                            .header("apikey", publishableKey.trim())
+                            .header("Authorization", "Bearer $accessToken")
+                            .header("Content-Type", "application/json")
+                            .header("Prefer", "return=minimal")
+                            .patch(patchPayload.toRequestBody(jsonMediaType))
+                            .build()
+                        httpClient.newCall(patchReq).execute().use { patchResp ->
+                            if (patchResp.isSuccessful) {
+                                completionItemCol = col
+                                return@runCatching
+                            }
+                        }
+                    } else if (body.contains("42P10")) {
+                        // on_conflict için benzersiz kısıtlama eşleşmezse önce PATCH, yoksa POST dene
+                        val patchPayload = buildJsonObject { put("status", status) }.toString()
+                        val patchReq = Request.Builder()
+                            .url("$root/rest/v1/shared_completions?$col=eq.$encItem&user_id=eq.$encUser&completion_date=eq.$encDate")
+                            .header("apikey", publishableKey.trim())
+                            .header("Authorization", "Bearer $accessToken")
+                            .header("Content-Type", "application/json")
+                            .header("Prefer", "return=representation")
+                            .patch(patchPayload.toRequestBody(jsonMediaType))
+                            .build()
+                        val patchedAny = httpClient.newCall(patchReq).execute().use { patchResp ->
+                            val patchBody = patchResp.body?.string().orEmpty()
+                            patchResp.isSuccessful && patchBody.trim().startsWith("[") && patchBody.trim() != "[]"
+                        }
+                        if (patchedAny) {
+                            completionItemCol = col
+                            return@runCatching
+                        }
+                        val plainPost = Request.Builder()
+                            .url("$root/rest/v1/shared_completions")
+                            .header("apikey", publishableKey.trim())
+                            .header("Authorization", "Bearer $accessToken")
+                            .header("Content-Type", "application/json")
+                            .header("Prefer", "return=minimal")
+                            .post(payload.toRequestBody(jsonMediaType))
+                            .build()
+                        httpClient.newCall(plainPost).execute().use { postResp ->
+                            if (postResp.isSuccessful || postResp.code == 409) {
+                                completionItemCol = col
+                                return@runCatching
+                            }
+                        }
                     }
                     lastError = extractError(body, "Tamamlama kaydedilemedi (HTTP ${resp.code})")
                     if (!body.contains("PGRST204") && !body.contains("42703")) {

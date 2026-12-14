@@ -140,6 +140,29 @@ pub fn compute_snapped_rect(
     SnapRect::from_pos_size(best_x, best_y, w, h)
 }
 
+/// İki pencerenin alt alta `WIDGET_GAP` boşluğu ve hizalı `X` kenarıyla kenetlenip kenetlenmediğini denetler.
+pub fn is_vertically_docked(upper: SnapRect, lower: SnapRect, dpi_scale: f32) -> bool {
+    let scale = dpi_scale.max(0.5);
+    let gap = (WIDGET_GAP_DIP * scale).round() as i32;
+    let gap_ok = (lower.top - (upper.bottom + gap)).abs() <= 2;
+    let x_aligned = (lower.left - upper.left).abs() <= 2 || (lower.right - upper.right).abs() <= 2;
+    gap_ok && x_aligned
+}
+
+/// Kenetli alt widget'ın `Y` konumunu `upper_bottom + gap` olarak hesaplar ve `work_area.bottom` sınırını aşmamasını sağlar.
+pub fn compute_docked_below_y(
+    upper_bottom: i32,
+    lower_height: i32,
+    work_area: SnapRect,
+    dpi_scale: f32,
+) -> i32 {
+    let scale = dpi_scale.max(0.5);
+    let gap = (WIDGET_GAP_DIP * scale).round() as i32;
+    let ideal_y = upper_bottom + gap;
+    let max_y = (work_area.bottom - lower_height).max(work_area.top);
+    ideal_y.clamp(work_area.top, max_y)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WidgetLayoutMetrics {
     pub height_dip: f32,
@@ -253,5 +276,31 @@ mod tests {
         let proposed = SnapRect::from_pos_size(22, 24, 272, 200);
         let snapped = compute_snapped_rect(proposed, work, None, 1.0, true);
         assert_eq!(snapped, proposed);
+    }
+
+    #[test]
+    fn docked_reflow_pushes_and_pulls_lower_widget() {
+        let work = SnapRect { left: 0, top: 0, right: 1920, bottom: 500 };
+        let upper = SnapRect::from_pos_size(120, 80, 272, 160); // bottom = 240
+        let lower = SnapRect::from_pos_size(120, 250, 272, 180); // gap = 10, X aligned
+
+        // 1. Kenetlenme algılanır
+        assert!(is_vertically_docked(upper, lower, 1.0));
+
+        // 2. Üst widget uzayınca alttaki widget aşağı itilir (240 -> 300, yeni Y = 310)
+        let pushed_y = compute_docked_below_y(300, lower.height(), work, 1.0);
+        assert_eq!(pushed_y, 310);
+
+        // 3. Üst widget kısalınca alttaki widget yukarı geri çekilir (300 -> 240, yeni Y = 250)
+        let pulled_y = compute_docked_below_y(240, lower.height(), work, 1.0);
+        assert_eq!(pulled_y, 250);
+
+        // 4. Aktif monitör çalışma alanı alt sınırını (rcWork.bottom = 500) aşmaz
+        let clamped_y = compute_docked_below_y(380, lower.height(), work, 1.0);
+        assert_eq!(clamped_y, 320); // 320 + 180 == 500
+
+        // 5. Alttaki widget kullanıcı tarafından başka yere sürüklenince kenetlenme bozulur
+        let detached = SnapRect::from_pos_size(500, 300, 272, 180);
+        assert!(!is_vertically_docked(upper, detached, 1.0));
     }
 }

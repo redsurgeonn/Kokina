@@ -1,6 +1,7 @@
 use super::layout::{
-    compute_snapped_rect, compute_widget_layout, SnapRect, BOTTOM_PAD_DIP, HEADER_HEIGHT_DIP,
-    ROW_HEIGHT_DIP, TOP_LIST_PAD_DIP, WIDGET_WIDTH_DIP,
+    compute_docked_below_y, compute_snapped_rect, compute_widget_layout, is_vertically_docked,
+    SnapRect, BOTTOM_PAD_DIP, HEADER_HEIGHT_DIP, ROW_HEIGHT_DIP, TOP_LIST_PAD_DIP,
+    WIDGET_WIDTH_DIP,
 };
 use super::{
     NativeWidgetAction, NativeWidgetKind, NativeWidgetSnapshot, SharedWidgetSnapshots,
@@ -144,11 +145,14 @@ pub fn spawn_widget_thread(
             let _ = RegisterClassExW(&wc);
 
             let renderer = RcRenderer::new(d2d_factory, dwrite_factory);
+            let docked_below: Arc<Mutex<Option<(NativeWidgetKind, NativeWidgetKind)>>> =
+                Arc::new(Mutex::new(None));
 
             let tasks_state = Box::new(WidgetWindowState::new(
                 NativeWidgetKind::Tasks,
                 Arc::clone(&routines_hwnd),
                 Arc::clone(&snapshots),
+                Arc::clone(&docked_below),
                 Arc::clone(&on_action),
                 renderer.clone(),
             ));
@@ -156,6 +160,7 @@ pub fn spawn_widget_thread(
                 NativeWidgetKind::Routines,
                 Arc::clone(&tasks_hwnd),
                 Arc::clone(&snapshots),
+                Arc::clone(&docked_below),
                 Arc::clone(&on_action),
                 renderer.clone(),
             ));
@@ -441,6 +446,7 @@ struct WidgetWindowState {
     sibling_hwnd: Arc<AtomicIsize>,
     kind: NativeWidgetKind,
     snapshots: Arc<Mutex<SharedWidgetSnapshots>>,
+    docked_below: Arc<Mutex<Option<(NativeWidgetKind, NativeWidgetKind)>>>,
     on_action: Arc<dyn Fn(NativeWidgetAction) + Send + Sync>,
     renderer: RcRenderer,
     dib: Option<DibSurface>,
@@ -464,6 +470,7 @@ impl WidgetWindowState {
         kind: NativeWidgetKind,
         sibling_hwnd: Arc<AtomicIsize>,
         snapshots: Arc<Mutex<SharedWidgetSnapshots>>,
+        docked_below: Arc<Mutex<Option<(NativeWidgetKind, NativeWidgetKind)>>>,
         on_action: Arc<dyn Fn(NativeWidgetAction) + Send + Sync>,
         renderer: RcRenderer,
     ) -> Self {
@@ -472,6 +479,7 @@ impl WidgetWindowState {
             sibling_hwnd,
             kind,
             snapshots,
+            docked_below,
             on_action,
             renderer,
             dib: None,
@@ -554,27 +562,12 @@ impl WidgetWindowState {
                 self.work_area_rect()
             };
 
-            let sib_raw = self.sibling_hwnd.load(Ordering::Relaxed);
-            let other_snap = if sib_raw != 0 {
-                let sib = HWND(sib_raw as *mut c_void);
-                if IsWindowVisible(sib).as_bool() {
-                    let mut sib_rc = RECT::default();
-                    if GetWindowRect(sib, &mut sib_rc).is_ok() {
-                        Some(SnapRect {
-                            left: sib_rc.left,
-                            top: sib_rc.top,
-                            right: sib_rc.right,
-                            bottom: sib_rc.bottom,
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let other_snap = self.sibling_visible_rect().map(|(_, _, sib_rc)| SnapRect {
+                left: sib_rc.left,
+                top: sib_rc.top,
+                right: sib_rc.right,
+                bottom: sib_rc.bottom,
+            });
 
             let scale = self.dpi() / 96.0;
             let snapped = compute_snapped_rect(
@@ -598,6 +591,131 @@ impl WidgetWindowState {
             rect.top = snapped.top;
             rect.right = snapped.right;
             rect.bottom = snapped.bottom;
+        }
+    }
+
+    fn sibling_visible_rect(&self) -> Option<(HWND, NativeWidgetKind, RECT)> {
+        let sib_raw = self.sibling_hwnd.load(Ordering::Relaxed);
+        if sib_raw == 0 {
+            return None;
+        }
+        let sib = HWND(sib_raw as *mut c_void);
+        unsafe {
+            if !IsWindowVisible(sib).as_bool() {
+                return None;
+            }
+            let mut sib_rc = RECT::default();
+            if GetWindowRect(sib, &mut sib_rc).is_ok() {
+                let sib_kind = match self.kind {
+                    NativeWidgetKind::Tasks => NativeWidgetKind::Routines,
+                    NativeWidgetKind::Routines => NativeWidgetKind::Tasks,
+                };
+                Some((sib, sib_kind, sib_rc))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn finish_drag_and_update_dock(&mut self) {
+        let mut wr = RECT::default();
+        let got_self = unsafe { GetWindowRect(self.hwnd, &mut wr).is_ok() };
+        if got_self {
+            self.last_x = Some(wr.left);
+            self.last_y = Some(wr.top);
+            (self.on_action)(NativeWidgetAction::SavePosition(
+                self.kind, wr.left, wr.top,
+            ));
+        }
+
+        let next_dock = if got_self {
+            if let Some((_, sib_kind, sib_rc)) = self.sibling_visible_rect() {
+                let scale = self.dpi() / 96.0;
+                let self_snap = SnapRect {
+                    left: wr.left,
+                    top: wr.top,
+                    right: wr.right,
+                    bottom: wr.bottom,
+                };
+                let sib_snap = SnapRect {
+                    left: sib_rc.left,
+                    top: sib_rc.top,
+                    right: sib_rc.right,
+                    bottom: sib_rc.bottom,
+                };
+                if is_vertically_docked(sib_snap, self_snap, scale) {
+                    Some((sib_kind, self.kind))
+                } else if is_vertically_docked(self_snap, sib_snap, scale) {
+                    Some((self.kind, sib_kind))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        *self.docked_below.lock().unwrap() = next_dock;
+    }
+
+    fn apply_docked_reflow(&mut self, scale: f32, work: RECT) {
+        let Some((upper_kind, lower_kind)) = *self.docked_below.lock().unwrap() else {
+            return;
+        };
+        let Some((sib_hwnd, sib_kind, sib_rc)) = self.sibling_visible_rect() else {
+            return;
+        };
+        let mut self_rc = RECT::default();
+        if unsafe { !GetWindowRect(self.hwnd, &mut self_rc).is_ok() } {
+            return;
+        }
+        let work_snap = SnapRect {
+            left: work.left,
+            top: work.top,
+            right: work.right,
+            bottom: work.bottom,
+        };
+
+        let (target_hwnd, target_rc, upper_bottom) =
+            if self.kind == upper_kind && sib_kind == lower_kind {
+                (sib_hwnd, sib_rc, self_rc.bottom)
+            } else if self.kind == lower_kind && sib_kind == upper_kind {
+                (self.hwnd, self_rc, sib_rc.bottom)
+            } else {
+                return;
+            };
+
+        let lower_h = (target_rc.bottom - target_rc.top).max(1);
+        let new_y = compute_docked_below_y(upper_bottom, lower_h, work_snap, scale);
+        if new_y != target_rc.top {
+            unsafe {
+                let _ = SetWindowPos(
+                    target_hwnd,
+                    None,
+                    target_rc.left,
+                    new_y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if target_hwnd == self.hwnd {
+                self.last_y = Some(new_y);
+            }
+            {
+                let mut guard = self.snapshots.lock().unwrap();
+                match lower_kind {
+                    NativeWidgetKind::Tasks => guard.tasks.y = Some(new_y),
+                    NativeWidgetKind::Routines => guard.routines.y = Some(new_y),
+                }
+            }
+            (self.on_action)(NativeWidgetAction::SavePosition(
+                lower_kind,
+                target_rc.left,
+                new_y,
+            ));
         }
     }
 
@@ -672,6 +790,9 @@ impl WidgetWindowState {
                 apply_native_layer_style(self.hwnd, snap.layer_mode);
             }
             self.last_visible = true;
+            if !initial_setup {
+                self.apply_docked_reflow(scale, work);
+            }
         } else {
             if self.last_visible || initial_setup {
                 unsafe {
@@ -1387,14 +1508,7 @@ impl WidgetWindowState {
                 let _ = ReleaseCapture();
             }
             if self.drag_moved {
-                unsafe {
-                    let mut wr = RECT::default();
-                    if GetWindowRect(self.hwnd, &mut wr).is_ok() {
-                        (self.on_action)(NativeWidgetAction::SavePosition(
-                            self.kind, wr.left, wr.top,
-                        ));
-                    }
-                }
+                self.finish_drag_and_update_dock();
             } else {
                 (self.on_action)(NativeWidgetAction::OpenPopover);
             }
@@ -1711,16 +1825,7 @@ unsafe extern "system" fn widget_wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_EXITSIZEMOVE => {
-            let mut wr = RECT::default();
-            if GetWindowRect(hwnd, &mut wr).is_ok() {
-                state.last_x = Some(wr.left);
-                state.last_y = Some(wr.top);
-                (state.on_action)(NativeWidgetAction::SavePosition(
-                    state.kind,
-                    wr.left,
-                    wr.top,
-                ));
-            }
+            state.finish_drag_and_update_dock();
             LRESULT(0)
         }
         WM_WINDOWPOSCHANGING => {

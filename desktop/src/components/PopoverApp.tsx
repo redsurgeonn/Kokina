@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
-import { KokinaMascot } from "./KokinaMascot";
+import { KokinaMascot, MiniPartnerKokina } from "./KokinaMascot";
 import {
   IconBell,
   IconBolt,
@@ -33,7 +33,10 @@ import {
   type SkipReason,
   type TaskDto,
   type TaskType,
+  DEFAULT_SHARED_ITEM_SCORE,
   SKIP_REASON_LABELS,
+  dailyScoreForSharedCompletions,
+  effectiveProfileStatsForDate,
   evaluateHabitStatus,
   formatFriendCode,
   isNewerVersion,
@@ -41,6 +44,7 @@ import {
   normalizeFriendCode,
   playSoftBell,
   resolveFriendsByStatus,
+  resolveKokinaMood,
   resolveSharedItems,
   scoreForLog,
   todayDateKey,
@@ -95,15 +99,16 @@ function lerpHex(hexA: string, hexB: string, t: number): string {
 export const PopoverApp: React.FC = () => {
   const [state, setState] = useState<DesktopLocalState | null>(null);
   const [screen, setScreen] = useState<ActiveScreen>("HOME");
-  const [activeTabIdx, setActiveTabIdx] = useState<number>(0); // 0: Görevler, 1: Rutinler, 2: Odak
+  const [activeTabIdx, setActiveTabIdx] = useState<number>(0); // 0: Görevler, 1: Rutinler, 2: Odak, 3: Arkadaşlar
   const [popoverVisible, setPopoverVisible] = useState<boolean>(() => !document.hidden);
+  const [currentHour, setCurrentHour] = useState<number>(() => new Date().getHours());
 
   // GPU kompozitör tabanlı sıfır re-render sekme kaydırma referansları
   const pagerViewportRef = useRef<HTMLDivElement | null>(null);
   const pagerTrackRef = useRef<HTMLDivElement | null>(null);
-  const pageRefs = useRef<(HTMLDivElement | null)[]>([null, null, null]);
+  const pageRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
   const tabPillRef = useRef<HTMLDivElement | null>(null);
-  const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([null, null, null]);
+  const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([null, null, null, null]);
   const fabRef = useRef<HTMLButtonElement | null>(null);
   const mascotSwipeRef = useRef<number>(0);
   const mascotWakeRef = useRef<(() => void) | null>(null);
@@ -146,6 +151,7 @@ export const PopoverApp: React.FC = () => {
   const [suppressQueue, setSuppressQueue] = useState(false);
 
   const [skipTaskTarget, setSkipTaskTarget] = useState<TaskDto | null>(null);
+  const [deleteSharedTarget, setDeleteSharedTarget] = useState<ResolvedSharedItem | null>(null);
   const [editorTask, setEditorTask] = useState<TaskDto | "NEW" | null>(null);
 
   // Focus tab state
@@ -205,12 +211,18 @@ export const PopoverApp: React.FC = () => {
     });
     const unlistenVisibility = listen<boolean>("kokina-popover-visibility", (e) => {
       setPopoverVisible(Boolean(e.payload) && !document.hidden);
-      if (e.payload) setNowMs(Date.now());
+      if (e.payload) {
+        setNowMs(Date.now());
+        setCurrentHour(new Date().getHours());
+      }
     });
     const onDocVis = () => {
       const visible = !document.hidden;
       setPopoverVisible(visible);
-      if (visible) setNowMs(Date.now());
+      if (visible) {
+        setNowMs(Date.now());
+        setCurrentHour(new Date().getHours());
+      }
     };
     document.addEventListener("visibilitychange", onDocVis);
     const unlistenFocusDone = listen<ActiveFocusSession>("kokina-focus-completed", async () => {
@@ -335,10 +347,14 @@ export const PopoverApp: React.FC = () => {
     [state?.payload.taskLogs, today]
   );
 
-  const todayScore = useMemo(
-    () => todayLogs.reduce((acc, l) => acc + scoreForLog(l, tasksById), 0),
-    [todayLogs, tasksById]
-  );
+  const isSupabaseAuthed = Boolean(state?.supabaseConfig?.userId && (state?.supabaseConfig?.accessToken || state?.supabaseConfig?.refreshToken));
+  const myUserId = state?.supabaseConfig?.userId ?? "";
+
+  const todayScore = useMemo(() => {
+    const personal = todayLogs.reduce((acc, l) => acc + scoreForLog(l, tasksById), 0);
+    const shared = isSupabaseAuthed ? dailyScoreForSharedCompletions(state?.social, myUserId, today) : 0;
+    return personal + shared;
+  }, [todayLogs, tasksById, isSupabaseAuthed, state?.social, myUserId, today]);
 
   const activeTasks = useMemo(
     () => (state?.payload.tasks ?? []).filter((t) => !t.isArchived),
@@ -456,13 +472,16 @@ export const PopoverApp: React.FC = () => {
       amberFill: isDark ? "#F5A623" : "#D98A0F",
       amberEdge: isDark ? "#B8760B" : "#A36304",
       amberOn: isDark ? "#241600" : "#FFFFFF",
+      friendsFill: isDark ? "#EC7B7B" : "#E57373",
+      friendsEdge: isDark ? "#B85252" : "#BA4E4E",
+      friendsOn: isDark ? "#2B0A0A" : "#FFFFFF",
     }),
     [isDark]
   );
 
   const applyPagerDom = useCallback(
     (pos: number) => {
-      const clampedPos = Math.max(0, Math.min(2, pos));
+      const clampedPos = Math.max(0, Math.min(3, pos));
       const {
         tasksFill,
         tasksEdge,
@@ -473,27 +492,36 @@ export const PopoverApp: React.FC = () => {
         amberFill,
         amberEdge,
         amberOn,
+        friendsFill,
+        friendsEdge,
+        friendsOn,
       } = themePalette;
 
       const pillFill =
         clampedPos <= 1
           ? lerpHex(tasksFill, routFill, clampedPos)
-          : lerpHex(routFill, amberFill, clampedPos - 1);
+          : clampedPos <= 2
+          ? lerpHex(routFill, amberFill, clampedPos - 1)
+          : lerpHex(amberFill, friendsFill, clampedPos - 2);
       const pillEdge =
         clampedPos <= 1
           ? lerpHex(tasksEdge, routEdge, clampedPos)
-          : lerpHex(routEdge, amberEdge, clampedPos - 1);
+          : clampedPos <= 2
+          ? lerpHex(routEdge, amberEdge, clampedPos - 1)
+          : lerpHex(amberEdge, friendsEdge, clampedPos - 2);
       const pillOn =
         clampedPos <= 1
           ? lerpHex(tasksOn, routOn, clampedPos)
-          : lerpHex(routOn, amberOn, clampedPos - 1);
+          : clampedPos <= 2
+          ? lerpHex(routOn, amberOn, clampedPos - 1)
+          : lerpHex(amberOn, friendsOn, clampedPos - 2);
 
       if (pagerTrackRef.current) {
-        const pct = -(clampedPos / 3) * 100;
+        const pct = -(clampedPos / 4) * 100;
         pagerTrackRef.current.style.transform = `translate3d(${pct.toFixed(4)}%, 0, 0)`;
       }
 
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         const pageEl = pageRefs.current[i];
         if (pageEl) {
           const dist = Math.min(1, Math.abs(clampedPos - i));
@@ -535,7 +563,7 @@ export const PopoverApp: React.FC = () => {
   const startSnapSpring = useCallback(
     (targetIdx: number, dir: number, keepCooldown: boolean) => {
       const p = pagerStateRef.current;
-      const clampedTarget = Math.max(0, Math.min(2, targetIdx));
+      const clampedTarget = Math.max(0, Math.min(3, targetIdx));
       if (p.wheelEndTimer !== null) {
         window.clearTimeout(p.wheelEndTimer);
         p.wheelEndTimer = null;
@@ -624,11 +652,11 @@ export const PopoverApp: React.FC = () => {
       p.wheelAccum += e.deltaX;
 
       const rawOffset = Math.max(-1, Math.min(1, p.wheelAccum / 240));
-      const nextPos = Math.max(0, Math.min(2, p.targetTab + rawOffset));
+      const nextPos = Math.max(0, Math.min(3, p.targetTab + rawOffset));
       p.currentPos = nextPos;
       applyPagerDom(nextPos);
 
-      if (p.wheelAccum >= 110 && p.targetTab < 2) {
+      if (p.wheelAccum >= 110 && p.targetTab < 3) {
         startSnapSpring(p.targetTab + 1, 1, true);
         return;
       }
@@ -640,7 +668,7 @@ export const PopoverApp: React.FC = () => {
       if (p.wheelEndTimer !== null) window.clearTimeout(p.wheelEndTimer);
       p.wheelEndTimer = window.setTimeout(() => {
         p.wheelEndTimer = null;
-        if (p.wheelAccum > 55 && p.targetTab < 2) {
+        if (p.wheelAccum > 55 && p.targetTab < 3) {
           startSnapSpring(p.targetTab + 1, 1, true);
         } else if (p.wheelAccum < -55 && p.targetTab > 0) {
           startSnapSpring(p.targetTab - 1, -1, true);
@@ -692,7 +720,7 @@ export const PopoverApp: React.FC = () => {
       }
       if (start.locked === "h") {
         const offset = Math.max(-1, Math.min(1, -dx / 280));
-        const nextPos = Math.max(0, Math.min(2, p.targetTab + offset));
+        const nextPos = Math.max(0, Math.min(3, p.targetTab + offset));
         p.currentPos = nextPos;
         applyPagerDom(nextPos);
       }
@@ -707,7 +735,7 @@ export const PopoverApp: React.FC = () => {
     p.pointerStart = null;
     if (start.locked === "h") {
       const diff = p.currentPos - p.targetTab;
-      if (diff > 0.22 && p.targetTab < 2) {
+      if (diff > 0.22 && p.targetTab < 3) {
         startSnapSpring(p.targetTab + 1, 1, false);
       } else if (diff < -0.22 && p.targetTab > 0) {
         startSnapSpring(p.targetTab - 1, -1, false);
@@ -732,9 +760,6 @@ export const PopoverApp: React.FC = () => {
     void handleDirectTick(task);
   }, [state]);
 
-  const isSupabaseAuthed = Boolean(state?.supabaseConfig?.userId && (state?.supabaseConfig?.accessToken || state?.supabaseConfig?.refreshToken));
-  const myUserId = state?.supabaseConfig?.userId ?? "";
-
   const friendsSplit = useMemo(
     () => (isSupabaseAuthed ? resolveFriendsByStatus(state?.social, myUserId) : { accepted: [], incoming: [], outgoing: [] }),
     [isSupabaseAuthed, state?.social, myUserId]
@@ -750,22 +775,33 @@ export const PopoverApp: React.FC = () => {
     [isSupabaseAuthed, state?.social, myUserId, today]
   );
 
-  const handleToggleShared = useCallback(async (shared: ResolvedSharedItem) => {
+  const handleSetSharedStatus = useCallback(async (shared: ResolvedSharedItem, status: "done" | "skipped" | null) => {
     try {
-      const s = await invoke<DesktopLocalState>("toggle_shared_completion", {
+      const s = await invoke<DesktopLocalState>("set_shared_item_status", {
         itemId: shared.item.id,
         itemType: shared.item.itemType,
+        status,
       });
       setState(s);
+      if (status === "done") {
+        showIsland(`Tamamlandı • +${DEFAULT_SHARED_ITEM_SCORE}p`, "PROUD", "var(--routines-edge)", 3000);
+      } else if (status === "skipped") {
+        showIsland("Pas kaydedildi", "EMPATHETIC", "var(--card-border)", 4500, !isOffDay);
+      }
     } catch (err) {
       showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
     }
+  }, [isOffDay]);
+
+  const handleRequestDeleteShared = useCallback((shared: ResolvedSharedItem) => {
+    setDeleteSharedTarget(shared);
   }, []);
 
-  const handleDeleteShared = useCallback(async (itemId: string) => {
+  const handleConfirmDeleteShared = useCallback(async (itemId: string) => {
     try {
       const s = await invoke<DesktopLocalState>("delete_shared_item", { itemId });
       setState(s);
+      setDeleteSharedTarget(null);
       showIsland("Ortak öğe silindi.", "CALM", "var(--card-border)", 2500);
     } catch (err) {
       showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
@@ -787,7 +823,11 @@ export const PopoverApp: React.FC = () => {
         }}
       >
         <KokinaMascot
-          mood={cheer ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
+          mood={
+            cheer
+              ? "PROUD"
+              : resolveKokinaMood(currentHour, todayScore, prefs?.dailyScoreTarget ?? 150, isOffDay)
+          }
           size={48}
           spinTrigger={spinTrigger}
           swipeRef={mascotSwipeRef}
@@ -910,7 +950,7 @@ export const PopoverApp: React.FC = () => {
             >
               {/* Kayan 3D dokunsal kapsül (yalnızca GPU transform) */}
               <div ref={tabPillRef} className="tab-pill-3d" style={{ borderStyle: "solid", borderWidth: "1.5px" }} />
-              {["Görevler", "Rutinler", "Odak"].map((label, idx) => (
+              {["Görevler", "Rutinler", "Odak", "Arkadaşlar"].map((label, idx) => (
                 <button
                   key={label}
                   ref={(el) => {
@@ -923,11 +963,14 @@ export const PopoverApp: React.FC = () => {
                     zIndex: 2,
                     background: "transparent",
                     border: "none",
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: idx === 0 ? 800 : 600,
                     color: "var(--on-muted)",
                     cursor: "pointer",
                     paddingBottom: 2,
+                    whiteSpace: "nowrap",
+                    paddingLeft: 2,
+                    paddingRight: 2,
                   }}
                 >
                   {label}
@@ -979,6 +1022,7 @@ export const PopoverApp: React.FC = () => {
 
                 <TaskListSection
                   isOffDay={isOffDay}
+                  today={today}
                   weeklyFocusTask={weeklyFocusTask?.type === "ONE_TIME" ? weeklyFocusTask : null}
                   pendingTasks={oneTimeSplit.pending}
                   handledTasks={oneTimeSplit.handled}
@@ -991,8 +1035,8 @@ export const PopoverApp: React.FC = () => {
                   onTick={handleTickTask}
                   onSkip={handleSkipTarget}
                   onEdit={handleEditTarget}
-                  onToggleShared={handleToggleShared}
-                  onDeleteShared={handleDeleteShared}
+                  onSetSharedStatus={handleSetSharedStatus}
+                  onDeleteShared={handleRequestDeleteShared}
                 />
               </div>
 
@@ -1005,6 +1049,7 @@ export const PopoverApp: React.FC = () => {
               >
                 <TaskListSection
                   isOffDay={isOffDay}
+                  today={today}
                   weeklyFocusTask={weeklyFocusTask?.type === "DAILY_ROUTINE" ? weeklyFocusTask : null}
                   pendingTasks={routineSplit.pending}
                   handledTasks={routineSplit.handled}
@@ -1017,8 +1062,8 @@ export const PopoverApp: React.FC = () => {
                   onTick={handleTickTask}
                   onSkip={handleSkipTarget}
                   onEdit={handleEditTarget}
-                  onToggleShared={handleToggleShared}
-                  onDeleteShared={handleDeleteShared}
+                  onSetSharedStatus={handleSetSharedStatus}
+                  onDeleteShared={handleRequestDeleteShared}
                 />
               </div>
 
@@ -1062,6 +1107,78 @@ export const PopoverApp: React.FC = () => {
                       );
                     }
                   }}
+                />
+              </div>
+
+              {/* SAYFA 3: ARKADAŞLAR */}
+              <div
+                ref={(el) => {
+                  pageRefs.current[3] = el;
+                }}
+                className="scroll-body pager-page"
+                style={{ paddingBottom: 24 }}
+              >
+                <FriendsPanel
+                  isSignedIn={isSupabaseAuthed}
+                  myCode={state?.social?.myProfile?.friendCode ?? ""}
+                  acceptedFriends={friendsSplit.accepted}
+                  incomingRequests={friendsSplit.incoming}
+                  outgoingRequests={friendsSplit.outgoing}
+                  currentDateKey={today}
+                  currentHour={currentHour}
+                  syncBusy={syncBusy}
+                  friendCodeInput={friendCodeInput}
+                  onChangeFriendCode={setFriendCodeInput}
+                  onAddFriend={async () => {
+                    setSyncBusy(true);
+                    try {
+                      const msg = await invoke<string>("add_friend_by_code", { code: friendCodeInput });
+                      setFriendCodeInput("");
+                      showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                    } catch (err) {
+                      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  onRespondRequest={async (friendshipId, accept) => {
+                    setSyncBusy(true);
+                    try {
+                      const s = await invoke<DesktopLocalState>("respond_friend_request", {
+                        friendshipId,
+                        accept,
+                      });
+                      setState(s);
+                      showIsland(
+                        accept ? "Arkadaşlık isteği kabul edildi." : "İstek reddedildi.",
+                        accept ? "PROUD" : "CALM",
+                        accept ? "var(--routines-edge)" : "var(--card-border)",
+                        2500
+                      );
+                    } catch (err) {
+                      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  onRemoveFriend={async (friendshipId) => {
+                    setSyncBusy(true);
+                    try {
+                      const s = await invoke<DesktopLocalState>("remove_friend", { friendshipId });
+                      setState(s);
+                      showIsland("Arkadaş listesinden çıkarıldı.", "CALM", "var(--card-border)", 2500);
+                    } catch (err) {
+                      showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500);
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  onCopyMyCode={(code) => {
+                    navigator.clipboard?.writeText(code).catch(() => {});
+                    showIsland(`Kokina Kodu kopyalandı: ${code}`, "PROUD", "var(--routines-edge)", 2500);
+                  }}
+                  onOpenSettings={() => setScreen("SETTINGS")}
+                  paused={!popoverVisible}
                 />
               </div>
             </div>
@@ -1910,6 +2027,30 @@ export const PopoverApp: React.FC = () => {
         </div>
       )}
 
+      {/* DELETE SHARED ITEM MODAL */}
+      {deleteSharedTarget && (
+        <div className="modal-backdrop">
+          <div className="tactile-card" style={{ width: "100%", display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ fontWeight: 800, fontSize: 14 }}>Ortak öğeyi sil?</div>
+            <div style={{ fontSize: 12.5, color: "var(--on-muted)" }}>
+              "{deleteSharedTarget.item.title}" ortak listesinden kaldırılacak.
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="tactile-btn" style={{ flex: 1 }} onClick={() => setDeleteSharedTarget(null)}>
+                Vazgeç
+              </button>
+              <button
+                className="tactile-btn friends"
+                style={{ flex: 1 }}
+                onClick={() => void handleConfirmDeleteShared(deleteSharedTarget.item.id)}
+              >
+                Sil
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TASK EDITOR MODAL */}
       {editorTask && state && (
         <TaskEditorModal
@@ -2335,6 +2476,7 @@ const OdakPanel: React.FC<{
 
 const TaskListSection: React.FC<{
   isOffDay: boolean;
+  today: string;
   weeklyFocusTask: TaskDto | null;
   pendingTasks: TaskDto[];
   handledTasks: TaskDto[];
@@ -2347,10 +2489,11 @@ const TaskListSection: React.FC<{
   onTick: (t: TaskDto) => void;
   onSkip: (t: TaskDto) => void;
   onEdit: (t: TaskDto) => void;
-  onToggleShared: (s: ResolvedSharedItem) => void;
-  onDeleteShared: (itemId: string) => void;
+  onSetSharedStatus: (s: ResolvedSharedItem, status: "done" | "skipped" | null) => void;
+  onDeleteShared: (s: ResolvedSharedItem) => void;
 }> = React.memo(({
   isOffDay,
+  today,
   weeklyFocusTask,
   pendingTasks,
   handledTasks,
@@ -2363,9 +2506,19 @@ const TaskListSection: React.FC<{
   onTick,
   onSkip,
   onEdit,
-  onToggleShared,
+  onSetSharedStatus,
   onDeleteShared,
-}) => (
+}) => {
+  const pendingShared = sharedItems.filter((s) => !s.myHandled);
+  const handledShared = sharedItems.filter(
+    (s) =>
+      s.myHandled &&
+      (s.item.itemType === "routine" || !s.myLoggedDateKey || s.myLoggedDateKey === today)
+  );
+  const accentBtnClass = sharedAccent === "routines" ? "routines" : "tasks";
+  const onAccentColor = sharedAccent === "routines" ? "var(--on-routines)" : "var(--on-tasks)";
+
+  return (
   <>
     {isOffDay && (
       <div
@@ -2428,118 +2581,58 @@ const TaskListSection: React.FC<{
       </div>
     )}
 
-    {sharedItems.map((shared) => {
-      const accentFill = sharedAccent === "routines" ? "var(--routines-fill)" : "var(--tasks-fill)";
-      const accentEdge = sharedAccent === "routines" ? "var(--routines-edge)" : "var(--tasks-edge)";
-      const onAccent = sharedAccent === "routines" ? "var(--on-routines)" : "var(--on-tasks)";
-      return (
-        <div
-          key={`shared-${shared.item.id}`}
-          className="tactile-card"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "9px 10px",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => onToggleShared(shared)}
-            title={shared.myCompleted ? "Tik kaldır" : "Tamamlandı işaretle"}
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 6,
-              border: `1.5px solid ${shared.myCompleted ? accentEdge : "var(--card-border)"}`,
-              background: shared.myCompleted ? accentFill : "var(--surface-var)",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              cursor: "pointer",
-              flexShrink: 0,
-            }}
-          >
-            {shared.myCompleted && <IconCheck size={13} color={onAccent} />}
-          </button>
-
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontWeight: 700,
-                fontSize: 13,
-                color: shared.myCompleted ? "var(--on-muted)" : "var(--on-surface)",
-                textDecoration: shared.myCompleted ? "line-through" : "none",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {shared.item.title}
-            </div>
-            <div style={{ fontSize: 10.5, color: "var(--on-muted)" }}>
-              Ortak • {shared.partnerDisplayName}
-            </div>
-          </div>
-
+    {pendingShared.map((shared) => (
+      <div key={`shared-${shared.item.id}`} className="tactile-card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <span
+            onClick={() => onDeleteShared(shared)}
+            title="Ortak öğeyi kaldırmak için tıkla"
+            style={{ fontWeight: 700, fontSize: 13.5, flex: 1, cursor: "pointer" }}
+          >
+            {shared.item.title}
+          </span>
+          <MiniPartnerKokina
+            isLit={shared.partnerCompleted}
+            size={24}
             title={
               shared.partnerCompleted
                 ? `${shared.partnerDisplayName} tamamladı`
                 : `${shared.partnerDisplayName} henüz tamamlamadı`
             }
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: "50%",
-              background: shared.partnerCompleted ? "var(--routines-fill)" : "transparent",
-              border: shared.partnerCompleted
-                ? "1px solid var(--routines-edge)"
-                : "1.5px solid var(--on-muted)",
-              opacity: shared.partnerCompleted ? 1 : 0.65,
-              color: shared.partnerCompleted ? "var(--on-routines)" : "var(--on-muted)",
-              fontSize: 10.5,
-              fontWeight: shared.partnerCompleted ? 800 : 600,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            {shared.partnerInitial}
-          </span>
-
+          />
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
           <button
             type="button"
-            title="Ortak öğeyi sil"
-            onClick={() => onDeleteShared(shared.item.id)}
-            style={{
-              background: "none",
-              border: "none",
-              color: "var(--on-muted)",
-              cursor: "pointer",
-              padding: 2,
-              opacity: 0.6,
-              display: "inline-flex",
-              alignItems: "center",
-            }}
+            className={`tactile-btn ${accentBtnClass}`}
+            style={{ flex: 1 }}
+            onClick={() => onSetSharedStatus(shared, "done")}
           >
-            <IconClose size={12} />
+            <IconCheck size={13} color={onAccentColor} />
+            Tik
+          </button>
+          <button
+            type="button"
+            className="tactile-btn"
+            style={{ flex: 1 }}
+            onClick={() => onSetSharedStatus(shared, "skipped")}
+          >
+            Pas
           </button>
         </div>
-      );
-    })}
+      </div>
+    ))}
 
-    {pendingTasks.length === 0 && !weeklyFocusTask && sharedItems.length === 0 ? (
+    {pendingTasks.length === 0 && !weeklyFocusTask && pendingShared.length === 0 ? (
       <div className="tactile-card" style={{ textAlign: "center", padding: "20px 14px" }}>
         <KokinaMascot
-          mood={handledTasks.length > 0 ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
+          mood={handledTasks.length > 0 || handledShared.length > 0 ? "PROUD" : isOffDay ? "SLEEPY" : "CALM"}
           size={58}
           spinTrigger={spinTrigger}
           paused={paused}
         />
         <div style={{ fontSize: 12.5, color: "var(--on-muted)", marginTop: 8 }}>
-          {handledTasks.length > 0
+          {handledTasks.length > 0 || handledShared.length > 0
             ? "Bugünkü liste tamam, zihnin rahat."
             : isOffDay
             ? "Off-Day için işaretli adım yok."
@@ -2611,11 +2704,37 @@ const TaskListSection: React.FC<{
       ))
     )}
 
-    {handledTasks.length > 0 && (
+    {(handledTasks.length > 0 || handledShared.length > 0) && (
       <>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--on-muted)", marginTop: 4 }}>
           Bugün Kaydedilenler
         </div>
+        {handledShared.map((shared) => (
+          <div
+            key={`hs-${shared.item.id}`}
+            onClick={() => onSetSharedStatus(shared, null)}
+            title="Geri almak için tıkla"
+            style={{
+              padding: "8px 10px",
+              borderRadius: 10,
+              background: "var(--surface-var)",
+              opacity: 0.72,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              cursor: "pointer",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>{shared.item.title}</div>
+              <div style={{ fontSize: 11, color: "var(--on-muted)" }}>
+                {shared.mySkipped ? "Bugün pas" : "Tamamlandı"}
+              </div>
+            </div>
+            <MiniPartnerKokina isLit={shared.partnerCompleted} size={22} />
+          </div>
+        ))}
         {handledTasks.map((task) => {
           const log = latestTodayLogByTask.get(task.id);
           return (
@@ -2640,7 +2759,333 @@ const TaskListSection: React.FC<{
       </>
     )}
   </>
-));
+  );
+});
+
+const FriendsPanel: React.FC<{
+  isSignedIn: boolean;
+  myCode: string;
+  acceptedFriends: ResolvedFriend[];
+  incomingRequests: ResolvedFriend[];
+  outgoingRequests: ResolvedFriend[];
+  currentDateKey: string;
+  currentHour: number;
+  syncBusy: boolean;
+  friendCodeInput: string;
+  onChangeFriendCode: (val: string) => void;
+  onAddFriend: () => void;
+  onRespondRequest: (friendshipId: string, accept: boolean) => void;
+  onRemoveFriend: (friendshipId: string) => void;
+  onCopyMyCode: (code: string) => void;
+  onOpenSettings: () => void;
+  paused: boolean;
+}> = React.memo(({
+  isSignedIn,
+  myCode,
+  acceptedFriends,
+  incomingRequests,
+  outgoingRequests,
+  currentDateKey,
+  currentHour,
+  syncBusy,
+  friendCodeInput,
+  onChangeFriendCode,
+  onAddFriend,
+  onRespondRequest,
+  onRemoveFriend,
+  onCopyMyCode,
+  onOpenSettings,
+  paused,
+}) => {
+  if (!isSignedIn) {
+    return (
+      <div className="tactile-card" style={{ textAlign: "center", padding: "18px 14px", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+        <KokinaMascot mood="CALM" size={56} paused={paused} />
+        <div style={{ fontSize: 12.5, color: "var(--on-muted)", lineHeight: 1.4 }}>
+          Arkadaşlarınla günlük enerjini ve ortak adımlarını paylaşmak için hesabına giriş yap.
+        </div>
+        <button className="tactile-btn friends" style={{ width: "100%" }} onClick={onOpenSettings}>
+          Hesaba Giriş Yap
+        </button>
+      </div>
+    );
+  }
+
+  const formattedMyCode = myCode ? formatFriendCode(myCode) : "";
+
+  return (
+    <>
+      <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {formattedMyCode && (
+          <button
+            type="button"
+            onClick={() => onCopyMyCode(formattedMyCode)}
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              width: "100%",
+              padding: "7px 10px",
+              borderRadius: 10,
+              background: "var(--surface-var)",
+              border: "1.5px solid var(--card-border)",
+              color: "var(--on-surface)",
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 10, color: "var(--on-muted)" }}>Kokina Kodun (kopyalamak için tıkla)</div>
+              <div style={{ fontSize: 14, fontWeight: 800, letterSpacing: 1 }}>{formattedMyCode}</div>
+            </div>
+            <span style={{ fontSize: 11, fontWeight: 700, color: "var(--friends-fill)" }}>Kopyala</span>
+          </button>
+        )}
+
+        <div style={{ display: "flex", gap: 6 }}>
+          <input
+            className="field"
+            style={{ flex: 1 }}
+            placeholder="Arkadaş Kodu Gir (XXX-XXX)"
+            value={friendCodeInput}
+            onChange={(e) => onChangeFriendCode(formatFriendCode(e.target.value))}
+          />
+          <button
+            className="tactile-btn friends"
+            disabled={syncBusy || normalizeFriendCode(friendCodeInput).length !== 6}
+            onClick={onAddFriend}
+          >
+            Ekle
+          </button>
+        </div>
+      </div>
+
+      {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
+        <div className="tactile-card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {incomingRequests.length > 0 && (
+            <>
+              <div style={{ fontSize: 11.5, fontWeight: 700 }}>Gelen İstekler</div>
+              {incomingRequests.map((req) => (
+                <div
+                  key={req.friendshipId}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    padding: "6px 8px",
+                    borderRadius: 9,
+                    background: "var(--surface-var)",
+                    border: "1px solid var(--card-border)",
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700 }}>{req.displayName}</div>
+                    {req.friendCode && (
+                      <div style={{ fontSize: 10, color: "var(--on-muted)" }}>{req.friendCode}</div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 5 }}>
+                    <button
+                      type="button"
+                      title="Kabul Et"
+                      disabled={syncBusy}
+                      onClick={() => onRespondRequest(req.friendshipId, true)}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 7,
+                        border: "1.5px solid var(--routines-edge)",
+                        background: "var(--routines-fill)",
+                        color: "var(--on-routines)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <IconCheck size={14} color="var(--on-routines)" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Reddet"
+                      disabled={syncBusy}
+                      onClick={() => onRespondRequest(req.friendshipId, false)}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 7,
+                        border: "1.5px solid var(--card-border)",
+                        background: "var(--card)",
+                        color: "var(--on-muted)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <IconClose size={13} color="var(--on-muted)" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {outgoingRequests.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--on-muted)" }}>Gönderilen İstekler</div>
+              {outgoingRequests.map((req) => (
+                <div
+                  key={req.friendshipId}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    padding: "5px 8px",
+                    borderRadius: 8,
+                    background: "var(--surface-var)",
+                    fontSize: 11,
+                    color: "var(--on-muted)",
+                  }}
+                >
+                  <span>{req.displayName} • Onay bekliyor</span>
+                  <button
+                    type="button"
+                    title="İsteği İptal Et"
+                    onClick={() => onRespondRequest(req.friendshipId, false)}
+                    style={{ background: "none", border: "none", cursor: "pointer", color: "var(--on-muted)" }}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      {acceptedFriends.length === 0 ? (
+        <div className="tactile-card" style={{ textAlign: "center", padding: "18px 14px" }}>
+          <KokinaMascot mood="CALM" size={52} paused={paused} />
+          <div style={{ fontSize: 12, color: "var(--on-muted)", marginTop: 8 }}>
+            Henüz arkadaşın yok. Kokina Kodunu paylaş veya arkadaş kodu gir.
+          </div>
+        </div>
+      ) : (
+        acceptedFriends.map((fr) => {
+          const stats = effectiveProfileStatsForDate(fr.profile, currentDateKey);
+          const friendMood = resolveKokinaMood(currentHour, stats.dailyPoints, stats.dailyTarget, stats.isOffDay);
+          const rawFraction = stats.dailyPoints / Math.max(1, stats.dailyTarget);
+          const barPct = Math.max(0, Math.min(1, rawFraction));
+          const pctLabel = Math.round(rawFraction * 100);
+          const done = stats.dailyPoints >= stats.dailyTarget;
+
+          return (
+            <div
+              key={fr.friendshipId}
+              className="tactile-card"
+              style={{ display: "flex", alignItems: "center", gap: 10 }}
+            >
+              <KokinaMascot mood={friendMood} size={44} paused={paused} />
+              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {fr.displayName}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {!stats.isOffDay && (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          color: done ? "var(--routines-fill)" : "var(--on-muted)",
+                        }}
+                      >
+                        {stats.dailyPoints} / {stats.dailyTarget}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      title="Arkadaşlıktan Çıkar"
+                      disabled={syncBusy}
+                      onClick={() => onRemoveFriend(fr.friendshipId)}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "var(--on-muted)",
+                        cursor: "pointer",
+                        padding: 2,
+                        opacity: 0.65,
+                        display: "inline-flex",
+                      }}
+                    >
+                      <IconClose size={12} />
+                    </button>
+                  </div>
+                </div>
+
+                {stats.isOffDay ? (
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      alignSelf: "flex-start",
+                      padding: "3px 8px",
+                      borderRadius: 7,
+                      background: "var(--offday-fill)",
+                      border: "1px solid var(--offday-edge)",
+                      color: "var(--on-offday)",
+                      fontSize: 11,
+                      fontWeight: 700,
+                    }}
+                  >
+                    <IconSleepZz size={12} color="#FFFFFF" />
+                    Off-Day'de
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div
+                      style={{
+                        flex: 1,
+                        height: 8,
+                        borderRadius: 5,
+                        background: "var(--surface-var)",
+                        border: "1px solid var(--card-border)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          transformOrigin: "left center",
+                          transform: `scaleX(${barPct}) translateZ(0)`,
+                          background: done ? "var(--routines-fill)" : "var(--amber-fill)",
+                          transition: "transform 360ms cubic-bezier(0.22, 1, 0.36, 1)",
+                        }}
+                      />
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        color: done ? "var(--routines-fill)" : "var(--on-muted)",
+                      }}
+                    >
+                      %{pctLabel}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </>
+  );
+});
 
 const TaskEditorModal: React.FC<{
   editingTask: TaskDto | null;

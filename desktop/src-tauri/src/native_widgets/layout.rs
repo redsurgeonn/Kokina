@@ -8,6 +8,138 @@ pub const MIN_WIDGET_HEIGHT_DIP: f32 = 84.0;
 pub const DEFAULT_MAX_WIDGET_HEIGHT_DIP: f32 = 480.0;
 pub const MAX_WORK_AREA_RATIO: f32 = 0.65;
 
+pub const SNAP_THRESHOLD_DIP: f32 = 18.0;
+pub const EDGE_MARGIN_DIP: f32 = 12.0;
+pub const WIDGET_GAP_DIP: f32 = 10.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl SnapRect {
+    pub fn from_pos_size(left: i32, top: i32, width: i32, height: i32) -> Self {
+        Self {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+}
+
+/// Sıfır heap allocation ile ekran kenar/köşe yapışması ve widget↔widget kenetlenme/eksen hizalama hesaplar.
+pub fn compute_snapped_rect(
+    proposed: SnapRect,
+    work_area: SnapRect,
+    other_widget: Option<SnapRect>,
+    dpi_scale: f32,
+    disable_snap: bool,
+) -> SnapRect {
+    if disable_snap {
+        return proposed;
+    }
+
+    let scale = dpi_scale.max(0.5);
+    let threshold = (SNAP_THRESHOLD_DIP * scale).round() as i32;
+    let margin = (EDGE_MARGIN_DIP * scale).round() as i32;
+    let gap = (WIDGET_GAP_DIP * scale).round() as i32;
+
+    let w = proposed.width();
+    let h = proposed.height();
+    let mut best_x = proposed.left;
+    let mut best_dx = threshold + 1;
+    let mut best_y = proposed.top;
+    let mut best_dy = threshold + 1;
+
+    // 1. Ekran çalışma alanı kenar & köşe yapışması
+    let left_target = work_area.left + margin;
+    let right_target = work_area.right - margin - w;
+    let top_target = work_area.top + margin;
+    let bottom_target = work_area.bottom - margin - h;
+
+    for target in [left_target, right_target] {
+        let d = (proposed.left - target).abs();
+        if d <= threshold && d < best_dx {
+            best_dx = d;
+            best_x = target;
+        }
+    }
+    for target in [top_target, bottom_target] {
+        let d = (proposed.top - target).abs();
+        if d <= threshold && d < best_dy {
+            best_dy = d;
+            best_y = target;
+        }
+    }
+
+    // 2. Diğer açık widget ile kenetlenme & eksen hizalama
+    if let Some(other) = other_widget {
+        let horiz_overlap = proposed.right + threshold >= other.left
+            && proposed.left - threshold <= other.right;
+        let vert_overlap = proposed.bottom + threshold >= other.top
+            && proposed.top - threshold <= other.bottom;
+
+        // Alt-alta kenetlenme (WIDGET_GAP) + sol/sağ kenar hizalama
+        if horiz_overlap {
+            let below_y = other.bottom + gap;
+            let d_below = (proposed.top - below_y).abs();
+            if d_below <= threshold && d_below < best_dy {
+                best_dy = d_below;
+                best_y = below_y;
+            }
+            let above_y = other.top - gap - h;
+            let d_above = (proposed.top - above_y).abs();
+            if d_above <= threshold && d_above < best_dy {
+                best_dy = d_above;
+                best_y = above_y;
+            }
+            for align_x in [other.left, other.right - w] {
+                let d_align = (proposed.left - align_x).abs();
+                if d_align <= threshold && d_align < best_dx {
+                    best_dx = d_align;
+                    best_x = align_x;
+                }
+            }
+        }
+
+        // Yan-yana kenetlenme (WIDGET_GAP) + üst/alt kenar hizalama
+        if vert_overlap {
+            let right_x = other.right + gap;
+            let d_right = (proposed.left - right_x).abs();
+            if d_right <= threshold && d_right < best_dx {
+                best_dx = d_right;
+                best_x = right_x;
+            }
+            let left_x = other.left - gap - w;
+            let d_left = (proposed.left - left_x).abs();
+            if d_left <= threshold && d_left < best_dx {
+                best_x = left_x;
+            }
+            for align_y in [other.top, other.bottom - h] {
+                let d_align = (proposed.top - align_y).abs();
+                if d_align <= threshold && d_align < best_dy {
+                    best_dy = d_align;
+                    best_y = align_y;
+                }
+            }
+        }
+    }
+
+    SnapRect::from_pos_size(best_x, best_y, w, h)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WidgetLayoutMetrics {
     pub height_dip: f32,
@@ -80,5 +212,46 @@ mod tests {
         assert_eq!(m.max_height_dip, 390.0);
         assert_eq!(m.height_dip, 390.0);
         assert!(m.scrollable);
+    }
+
+    #[test]
+    fn snap_top_left_corner_with_edge_margin() {
+        let work = SnapRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let proposed = SnapRect::from_pos_size(22, 24, 272, 200);
+        let snapped = compute_snapped_rect(proposed, work, None, 1.0, false);
+        assert_eq!(snapped.left, 12);
+        assert_eq!(snapped.top, 12);
+        assert_eq!(snapped.width(), 272);
+        assert_eq!(snapped.height(), 200);
+    }
+
+    #[test]
+    fn snap_vertical_stack_with_widget_gap_and_left_edge_alignment() {
+        let work = SnapRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let top_widget = SnapRect::from_pos_size(120, 80, 272, 160); // bottom = 240
+        // Below other (240 + 10 = 250) and left aligned (120)
+        let proposed = SnapRect::from_pos_size(131, 258, 272, 180);
+        let snapped = compute_snapped_rect(proposed, work, Some(top_widget), 1.0, false);
+        assert_eq!(snapped.left, 120);
+        assert_eq!(snapped.top, 250);
+    }
+
+    #[test]
+    fn snap_side_by_side_with_widget_gap_and_top_edge_alignment() {
+        let work = SnapRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let left_widget = SnapRect::from_pos_size(120, 80, 272, 160); // right = 392
+        // Right of other (392 + 10 = 402) and top aligned (80)
+        let proposed = SnapRect::from_pos_size(410, 92, 272, 180);
+        let snapped = compute_snapped_rect(proposed, work, Some(left_widget), 1.0, false);
+        assert_eq!(snapped.left, 402);
+        assert_eq!(snapped.top, 80);
+    }
+
+    #[test]
+    fn alt_disable_snap_leaves_proposed_rect_untouched() {
+        let work = SnapRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let proposed = SnapRect::from_pos_size(22, 24, 272, 200);
+        let snapped = compute_snapped_rect(proposed, work, None, 1.0, true);
+        assert_eq!(snapped, proposed);
     }
 }

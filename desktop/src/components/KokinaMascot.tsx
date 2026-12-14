@@ -53,7 +53,8 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   shedTrigger = 0,
   onClick,
 }) => {
-  const effectiveMood: KokinaMood = mood === "CALM" && activeTabIndex === 2 ? "FOCUSED" : mood;
+  const effectiveMood: KokinaMood =
+    (mood === "CALM" || mood === "MORNING_FRESH") && activeTabIndex === 2 ? "FOCUSED" : mood;
 
   const leafGroupRef = useRef<SVGGElement | null>(null);
   const bodyGroupRef = useRef<SVGGElement | null>(null);
@@ -130,9 +131,29 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
     let rafId = 0;
     let blinkTimeoutId = 0;
     let blinkStartMs: number | null = null;
-    const canBlink = effectiveMood === "CALM" || effectiveMood === "EMPATHETIC";
-    const naturalDx = effectiveMood === "FOCUSED" ? 1.0 : effectiveMood === "EMPATHETIC" ? 0 : 1.2;
-    const naturalDy = effectiveMood === "FOCUSED" ? 0.4 : effectiveMood === "EMPATHETIC" ? 0.8 : -0.8;
+    const canBlink =
+      effectiveMood === "CALM" ||
+      effectiveMood === "MORNING_FRESH" ||
+      effectiveMood === "FOCUSED" ||
+      effectiveMood === "EMPATHETIC";
+    const naturalDx =
+      effectiveMood === "FOCUSED"
+        ? 1.0
+        : effectiveMood === "EMPATHETIC" || effectiveMood === "NIGHT_TIRED"
+        ? 0
+        : effectiveMood === "MORNING_FRESH"
+        ? 0.8
+        : 1.2;
+    const naturalDy =
+      effectiveMood === "FOCUSED"
+        ? 0.4
+        : effectiveMood === "EMPATHETIC"
+        ? 0.8
+        : effectiveMood === "NIGHT_TIRED"
+        ? 1.5
+        : effectiveMood === "MORNING_FRESH"
+        ? -1.0
+        : -0.8;
     const baseAngle = Math.atan2(naturalDy, naturalDx);
     const naturalR = Math.hypot(naturalDx, naturalDy);
     const maxR = 3.8;
@@ -523,11 +544,17 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
   const mouthPath =
     effectiveMood === "FOCUSED"
-      ? "M 46 57.5 L 54 57.5"
+      ? "M 45 57 Q 50 61.2 55 57"
       : effectiveMood === "EMPATHETIC"
       ? "M 45.5 57.5 Q 50 59.8 54.5 57.5"
       : effectiveMood === "PROUD"
-      ? "M 44 55.5 Q 50 62.5 56 55.5"
+      ? "M 43.8 55.5 Q 50 63.0 56.2 55.5"
+      : effectiveMood === "MORNING_FRESH"
+      ? "M 44.4 56.0 Q 50 62.2 55.6 56.0"
+      : effectiveMood === "NIGHT_TIRED"
+      ? "M 46.2 58.2 Q 50 59.2 53.8 58.2"
+      : effectiveMood === "SLEEPY"
+      ? "M 46.4 58.0 Q 50 60.2 53.6 58.0"
       : effectiveMood === "ROTTEN"
       ? "M 43.5 61.5 C 46.5 56.5 53.5 56.5 56.5 61.5"
       : "M 45 56.5 Q 50 61.5 55 56.5";
@@ -591,18 +618,36 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
             {effectiveMood === "PROUD" ? (
               <path
-                d={`M ${cx - 4.8} 41.5 Q ${cx} 35.4 ${cx + 4.8} 41.5`}
+                d={`M ${cx - 4.8} 41.6 Q ${cx} 35.2 ${cx + 4.8} 41.6`}
                 fill="none"
                 stroke="#14181C"
                 strokeWidth="2.8"
                 strokeLinecap="round"
               />
             ) : effectiveMood === "SLEEPY" ? (
+              <path
+                d={`M ${cx - 4.6} 39.6 Q ${cx} 44.2 ${cx + 4.6} 39.6`}
+                fill="none"
+                stroke="#14181C"
+                strokeWidth="2.7"
+                strokeLinecap="round"
+              />
+            ) : effectiveMood === "NIGHT_TIRED" ? (
               <>
-                <circle cx={cx} cy="41.8" r="3.4" fill="#14181C" />
+                <circle cx={cx} cy="41.5" r="3.4" fill="#14181C" />
+                <circle cx={cx + 1.2} cy="40.3" r="1.2" fill="#FFFFFF" />
                 <path
-                  d={`M ${cx - 8.4} 40 A 8.4 8.4 0 0 1 ${cx + 8.4} 40 Z`}
-                  fill="#14181C"
+                  d={`M ${cx - 8.4} 39.8 A 8.4 8.4 0 0 1 ${cx + 8.4} 39.8 Z`}
+                  fill={berryColor}
+                />
+                <line
+                  x1={cx - 8.2}
+                  y1="39.8"
+                  x2={cx + 8.2}
+                  y2="39.8"
+                  stroke="#14181C"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
                 />
               </>
             ) : effectiveMood === "ROTTEN" ? (
@@ -630,8 +675,16 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
                   ref={idx === 0 ? leftPupilGroupRef : rightPupilGroupRef}
                   style={{ willChange: "transform" }}
                 >
-                  <circle cx={cx} cy="40" r="4.1" fill="#14181C" />
-                  <circle cx={cx + 1.65} cy="38.35" r="1.55" fill="#FFFFFF" />
+                  <circle cx={cx} cy="40" r={effectiveMood === "MORNING_FRESH" ? "4.6" : "4.1"} fill="#14181C" />
+                  <circle
+                    cx={cx + 1.65}
+                    cy="38.35"
+                    r={effectiveMood === "MORNING_FRESH" ? "1.75" : "1.55"}
+                    fill="#FFFFFF"
+                  />
+                  {effectiveMood === "MORNING_FRESH" && (
+                    <circle cx={cx - 1.4} cy="41.4" r="0.85" fill="#FFFFFF" />
+                  )}
                 </g>
                 {effectiveMood === "FOCUSED" && (
                   <line
@@ -716,6 +769,36 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           />
         ))}
       </g>
+    </svg>
+  );
+});
+
+export const MiniPartnerKokina: React.FC<{
+  isLit: boolean;
+  size?: number;
+  title?: string;
+}> = React.memo(({ isLit, size = 24, title }) => {
+  const berryColor = isLit ? "#DC2626" : "#8A6A6A";
+  const leafColor = isLit ? "#2EB872" : "#5E7469";
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 100 100"
+      aria-label={title}
+      style={{
+        flexShrink: 0,
+        opacity: isLit ? 1 : 0.38,
+        transform: isLit ? "scale(1)" : "scale(0.94)",
+        transition: "opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+    >
+      {title && <title>{title}</title>}
+      <line x1="50" y1="64" x2="50" y2="82" stroke={leafColor} strokeWidth="6.5" strokeLinecap="round" />
+      <polygon fill={leafColor} points="50,77 36,70 28,77 16,81 28,87 36,92 50,83" />
+      <polygon fill={leafColor} points="50,77 64,70 72,77 84,81 72,87 64,92 50,83" />
+      <circle cx="50" cy="39" r="31" fill={berryColor} />
     </svg>
   );
 });

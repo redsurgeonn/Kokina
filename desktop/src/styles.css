@@ -20,6 +20,10 @@
   --amber-edge: #b8760b;
   --on-amber: #241600;
 
+  --friends-fill: #ec7b7b;
+  --friends-edge: #b85252;
+  --on-friends: #2b0a0a;
+
   --offday-fill: #8e72e8;
   --offday-edge: #5e44b5;
   --on-offday: #ffffff;
@@ -45,6 +49,10 @@
   --amber-fill: #d98a0f;
   --amber-edge: #a36304;
   --on-amber: #ffffff;
+
+  --friends-fill: #e57373;
+  --friends-edge: #ba4e4e;
+  --on-friends: #ffffff;
 
   --offday-fill: #7557d6;
   --offday-edge: #5036a6;
@@ -154,6 +162,13 @@ textarea {
   color: var(--on-offday);
 }
 
+.tactile-btn.friends {
+  background: var(--friends-fill);
+  border-color: var(--friends-edge);
+  box-shadow: 0 3.5px 0 var(--friends-edge);
+  color: var(--on-friends);
+}
+
 .icon-btn {
   width: 30px;
   height: 30px;
@@ -257,14 +272,14 @@ textarea {
 
 .pager-track {
   display: flex;
-  width: 300%;
+  width: 400%;
   height: 100%;
   will-change: transform;
   contain: layout paint;
 }
 
 .pager-page {
-  width: 33.3333%;
+  width: 25%;
   will-change: transform, opacity;
   contain: layout paint;
 }
@@ -274,7 +289,7 @@ textarea {
   top: 3px;
   bottom: 6px;
   left: 3px;
-  width: calc((100% - 6px) / 3);
+  width: calc((100% - 6px) / 4);
   border-radius: 9px;
   pointer-events: none;
   will-change: transform;

@@ -1,7 +1,11 @@
-use crate::domain::{format_friend_code, normalize_friend_code, now_millis};
+use crate::domain::{
+    format_friend_code, normalize_friend_code, normalize_shared_item_type, now_millis,
+    SHARED_STATUS_DONE, SHARED_TASK_SENTINEL_DATE,
+};
 use crate::models::{
     FriendshipRecord, SharedCompletionRecord, SharedItemRecord, SupabaseSyncEnvelope, UserProfile,
 };
+use chrono::{DateTime, Local};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -323,6 +327,49 @@ impl SupabaseRestClient {
         Ok(parse_profiles_list(&body).into_iter().next())
     }
 
+    pub async fn update_own_profile_stats(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        access_token: &str,
+        user_id: &str,
+        daily_points: i32,
+        daily_target: i32,
+        is_off_day: bool,
+        stats_date: &str,
+        updated_at_iso: &str,
+    ) -> Result<(), String> {
+        let root = normalize_supabase_root_url(raw_url);
+        let url = format!("{root}/rest/v1/profiles?id=eq.{user_id}");
+        let resp = self
+            .http
+            .patch(&url)
+            .header("apikey", publishable_key.trim())
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .header("Prefer", "return=minimal")
+            .json(&json!({
+                "daily_points": daily_points.max(0),
+                "daily_target": daily_target.max(1),
+                "is_off_day": is_off_day,
+                "stats_date": stats_date,
+                "updated_at": updated_at_iso,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Profil istatistikleri güncellenemedi: {e}"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(extract_error(
+                &body,
+                &format!("Profil istatistikleri güncellenemedi (HTTP {status})"),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn fetch_profiles_by_ids(
         &self,
         raw_url: &str,
@@ -633,7 +680,7 @@ impl SupabaseRestClient {
         Ok(parse_shared_completions_list(&body))
     }
 
-    pub async fn insert_shared_completion(
+    pub async fn upsert_shared_completion(
         &self,
         raw_url: &str,
         publishable_key: &str,
@@ -641,9 +688,9 @@ impl SupabaseRestClient {
         item_id: &str,
         user_id: &str,
         completion_date: &str,
+        status_val: &str,
     ) -> Result<(), String> {
         let root = normalize_supabase_root_url(raw_url);
-        let url = format!("{root}/rest/v1/shared_completions");
         let primary = self
             .completion_item_col
             .lock()
@@ -661,27 +708,101 @@ impl SupabaseRestClient {
             obj.insert(col.clone(), Value::String(item_id.to_string()));
             obj.insert("user_id".to_string(), Value::String(user_id.to_string()));
             obj.insert("completion_date".to_string(), Value::String(completion_date.to_string()));
+            obj.insert("status".to_string(), Value::String(status_val.to_string()));
 
+            let upsert_url = format!("{root}/rest/v1/shared_completions?on_conflict={col},user_id,completion_date");
             let resp = self
                 .http
-                .post(&url)
+                .post(&upsert_url)
                 .header("apikey", publishable_key.trim())
                 .header(AUTHORIZATION, format!("Bearer {access_token}"))
                 .header(CONTENT_TYPE, "application/json")
                 .header("Prefer", "resolution=merge-duplicates,return=minimal")
-                .json(&Value::Object(obj))
+                .json(&Value::Object(obj.clone()))
                 .send()
                 .await
                 .map_err(|e| format!("Ortak tik kaydedilemedi: {e}"))?;
 
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            if status.is_success() || status.as_u16() == 409 || body.contains("23505") {
+            if status.is_success() {
                 if let Ok(mut saved) = self.completion_item_col.lock() {
                     *saved = col;
                 }
                 return Ok(());
             }
+
+            if status.as_u16() == 409 || body.contains("23505") {
+                let patch_url = format!(
+                    "{root}/rest/v1/shared_completions?{col}=eq.{item_id}&user_id=eq.{user_id}&completion_date=eq.{completion_date}"
+                );
+                if let Ok(patch_resp) = self
+                    .http
+                    .patch(&patch_url)
+                    .header("apikey", publishable_key.trim())
+                    .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("Prefer", "return=minimal")
+                    .json(&json!({ "status": status_val }))
+                    .send()
+                    .await
+                {
+                    if patch_resp.status().is_success() {
+                        if let Ok(mut saved) = self.completion_item_col.lock() {
+                            *saved = col;
+                        }
+                        return Ok(());
+                    }
+                }
+            } else if body.contains("42P10") {
+                let patch_url = format!(
+                    "{root}/rest/v1/shared_completions?{col}=eq.{item_id}&user_id=eq.{user_id}&completion_date=eq.{completion_date}"
+                );
+                let patched_any = match self
+                    .http
+                    .patch(&patch_url)
+                    .header("apikey", publishable_key.trim())
+                    .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("Prefer", "return=representation")
+                    .json(&json!({ "status": status_val }))
+                    .send()
+                    .await
+                {
+                    Ok(pr) if pr.status().is_success() => {
+                        let pb = pr.text().await.unwrap_or_default();
+                        let trimmed = pb.trim();
+                        trimmed.starts_with('[') && trimmed != "[]"
+                    }
+                    _ => false,
+                };
+                if patched_any {
+                    if let Ok(mut saved) = self.completion_item_col.lock() {
+                        *saved = col;
+                    }
+                    return Ok(());
+                }
+                let plain_url = format!("{root}/rest/v1/shared_completions");
+                if let Ok(post_resp) = self
+                    .http
+                    .post(&plain_url)
+                    .header("apikey", publishable_key.trim())
+                    .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("Prefer", "return=minimal")
+                    .json(&Value::Object(obj))
+                    .send()
+                    .await
+                {
+                    if post_resp.status().is_success() || post_resp.status().as_u16() == 409 {
+                        if let Ok(mut saved) = self.completion_item_col.lock() {
+                            *saved = col;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+
             last_err = extract_error(&body, &format!("Ortak tik kaydedilemedi (HTTP {status})"));
             if !body.contains("PGRST204") && !body.contains("42703") {
                 return Err(last_err);
@@ -852,10 +973,51 @@ fn parse_profile_obj(obj: &Value) -> Option<UserProfile> {
         .and_then(|v| v.as_str())
         .map(format_friend_code)
         .unwrap_or_default();
+    let daily_points = obj
+        .get("daily_points")
+        .or_else(|| obj.get("dailyPoints"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as i32;
+    let daily_target = (obj
+        .get("daily_target")
+        .or_else(|| obj.get("dailyTarget"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(150)
+        .max(1)) as i32;
+    let is_off_day = obj
+        .get("is_off_day")
+        .or_else(|| obj.get("isOffDay"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let stats_date = obj
+        .get("stats_date")
+        .or_else(|| obj.get("statsDate"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let updated_at = obj
+        .get("updated_at")
+        .or_else(|| obj.get("updatedAt"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let mascot_config = match obj.get("mascot_config").or_else(|| obj.get("mascotConfig")) {
+        Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
+        Some(v) if !v.is_null() => v.clone(),
+        _ => Value::Null,
+    };
+
     Some(UserProfile {
         id,
         display_name,
         friend_code,
+        daily_points,
+        daily_target,
+        is_off_day,
+        stats_date,
+        updated_at,
+        mascot_config,
     })
 }
 
@@ -936,6 +1098,8 @@ fn parse_shared_items_list(body: &str) -> Vec<SharedItemRecord> {
             let partner_id = obj
                 .get("partner_id")
                 .or_else(|| obj.get("assignee_id"))
+                .or_else(|| obj.get("friend_id"))
+                .or_else(|| obj.get("recipient_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
@@ -947,6 +1111,7 @@ fn parse_shared_items_list(body: &str) -> Vec<SharedItemRecord> {
             let item_type = obj
                 .get("item_type")
                 .and_then(|v| v.as_str())
+                .map(normalize_shared_item_type)
                 .unwrap_or("task")
                 .to_string();
             let is_archived = obj
@@ -1002,11 +1167,37 @@ fn parse_shared_completions_list(body: &str) -> Vec<SharedCompletionRecord> {
             if item_id.is_empty() || user_id.is_empty() || completion_date.is_empty() {
                 return None;
             }
+            let status = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(SHARED_STATUS_DONE)
+                .to_string();
+            let logged_date_key = if completion_date != SHARED_TASK_SENTINEL_DATE {
+                completion_date.clone()
+            } else {
+                let ts = obj
+                    .get("updated_at")
+                    .or_else(|| obj.get("completed_at"))
+                    .or_else(|| obj.get("created_at"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
+                    dt.with_timezone(&Local).format("%Y-%m-%d").to_string()
+                } else if ts.len() >= 10 && ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-' {
+                    ts[..10].to_string()
+                } else {
+                    String::new()
+                }
+            };
             Some(SharedCompletionRecord {
                 id,
                 item_id,
                 user_id,
                 completion_date,
+                status,
+                logged_date_key,
             })
         })
         .collect()

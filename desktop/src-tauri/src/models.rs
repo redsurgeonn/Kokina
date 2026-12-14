@@ -437,7 +437,7 @@ pub struct UpdateCacheState {
     pub release_etag: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserProfile {
     #[serde(default)]
@@ -446,6 +446,18 @@ pub struct UserProfile {
     pub display_name: String,
     #[serde(default)]
     pub friend_code: String,
+    #[serde(default)]
+    pub daily_points: i32,
+    #[serde(default = "default_daily_target")]
+    pub daily_target: i32,
+    #[serde(default)]
+    pub is_off_day: bool,
+    #[serde(default)]
+    pub stats_date: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub mascot_config: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -484,6 +496,10 @@ pub struct SharedItemRecord {
     pub created_at: String,
 }
 
+fn default_shared_status_done() -> String {
+    "done".to_string()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedCompletionRecord {
@@ -495,6 +511,10 @@ pub struct SharedCompletionRecord {
     pub user_id: String,
     #[serde(default)]
     pub completion_date: String,
+    #[serde(default = "default_shared_status_done")]
+    pub status: String,
+    #[serde(default)]
+    pub logged_date_key: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

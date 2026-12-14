@@ -21,10 +21,11 @@ pub struct NativeWidgetRow {
     pub task_id: i64,
     pub title: String,
     pub completed: bool,
+    pub skipped: bool,
+    pub is_shared: bool,
     pub badge_text: String,
     pub shared_item_id: Option<String>,
     pub shared_item_type: Option<String>,
-    pub partner_initial: Option<String>,
     pub partner_completed: bool,
 }
 
@@ -43,7 +44,9 @@ pub struct NativeWidgetSnapshot {
 #[derive(Debug, Clone)]
 pub enum NativeWidgetAction {
     ToggleTask(i64),
+    SkipTask(i64),
     ToggleSharedItem(String, String),
+    SkipSharedItem(String, String),
     ToggleLock(NativeWidgetKind),
     ToggleLayer(NativeWidgetKind),
     SavePosition(NativeWidgetKind, i32, i32),
@@ -64,19 +67,27 @@ pub fn build_snapshots_from_state(
     let theme = state.payload.preferences.theme_mode;
 
     let mut completed_today: HashSet<i64> = HashSet::new();
+    let mut skipped_today: HashSet<i64> = HashSet::new();
     let mut routine_completed_days: HashMap<i64, HashSet<String>> = HashMap::new();
 
     for log in &state.payload.task_logs {
-        if log.status == LogStatus::Completed {
-            if log.date_key == today {
-                completed_today.insert(log.task_id);
+        if log.date_key == today {
+            match log.status {
+                LogStatus::Completed => {
+                    completed_today.insert(log.task_id);
+                    skipped_today.remove(&log.task_id);
+                }
+                LogStatus::Skipped => {
+                    skipped_today.insert(log.task_id);
+                    completed_today.remove(&log.task_id);
+                }
             }
-            if log.task_type_snapshot == TaskType::DailyRoutine {
-                routine_completed_days
-                    .entry(log.task_id)
-                    .or_default()
-                    .insert(log.date_key.clone());
-            }
+        }
+        if log.status == LogStatus::Completed && log.task_type_snapshot == TaskType::DailyRoutine {
+            routine_completed_days
+                .entry(log.task_id)
+                .or_default()
+                .insert(log.date_key.clone());
         }
     }
 
@@ -90,10 +101,11 @@ pub fn build_snapshots_from_state(
                 task_id: 0,
                 title: shared.item.title,
                 completed: shared.my_completed,
+                skipped: shared.my_skipped,
+                is_shared: true,
                 badge_text: String::new(),
                 shared_item_id: Some(shared.item.id),
                 shared_item_type: Some(SHARED_ITEM_TYPE_TASK.to_string()),
-                partner_initial: Some(shared.partner_initial),
                 partner_completed: shared.partner_completed,
             });
         }
@@ -102,10 +114,11 @@ pub fn build_snapshots_from_state(
                 task_id: 0,
                 title: shared.item.title,
                 completed: shared.my_completed,
+                skipped: shared.my_skipped,
+                is_shared: true,
                 badge_text: String::new(),
                 shared_item_id: Some(shared.item.id),
                 shared_item_type: Some(SHARED_ITEM_TYPE_ROUTINE.to_string()),
-                partner_initial: Some(shared.partner_initial),
                 partner_completed: shared.partner_completed,
             });
         }
@@ -119,16 +132,18 @@ pub fn build_snapshots_from_state(
             continue;
         }
         let completed = completed_today.contains(&task.id);
+        let skipped = skipped_today.contains(&task.id);
         match task.task_type {
             TaskType::OneTime => {
                 task_rows.push(NativeWidgetRow {
                     task_id: task.id,
                     title: task.title.clone(),
                     completed,
+                    skipped,
+                    is_shared: false,
                     badge_text: task.resistance_score.to_string(),
                     shared_item_id: None,
                     shared_item_type: None,
-                    partner_initial: None,
                     partner_completed: false,
                 });
             }
@@ -146,10 +161,11 @@ pub fn build_snapshots_from_state(
                     task_id: task.id,
                     title: task.title.clone(),
                     completed,
+                    skipped,
+                    is_shared: false,
                     badge_text: badge,
                     shared_item_id: None,
                     shared_item_type: None,
-                    partner_initial: None,
                     partner_completed: false,
                 });
             }
@@ -231,7 +247,10 @@ impl NativeWidgetManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK, SHARED_TASK_SENTINEL_DATE};
+    use crate::domain::{
+        SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK, SHARED_STATUS_DONE,
+        SHARED_TASK_SENTINEL_DATE,
+    };
     use crate::models::{
         FriendshipRecord, SharedCompletionRecord, SharedItemRecord, SupabaseConfig, TaskDto,
         UserProfile,
@@ -253,6 +272,7 @@ mod tests {
                 id: "u2".to_string(),
                 display_name: "Ece".to_string(),
                 friend_code: "AA1-BB2".to_string(),
+                ..Default::default()
             },
         );
         state.social.friendships.push(FriendshipRecord {
@@ -287,6 +307,8 @@ mod tests {
             item_id: "st1".to_string(),
             user_id: "u2".to_string(),
             completion_date: SHARED_TASK_SENTINEL_DATE.to_string(),
+            status: SHARED_STATUS_DONE.to_string(),
+            logged_date_key: today_date_key(),
         });
         state.payload.tasks.push(TaskDto {
             id: 1,
@@ -304,13 +326,14 @@ mod tests {
         let (tasks_snap, routines_snap) = build_snapshots_from_state(&state);
         assert_eq!(tasks_snap.rows.len(), 2);
         assert_eq!(tasks_snap.rows[0].shared_item_id.as_deref(), Some("st1"));
-        assert_eq!(tasks_snap.rows[0].partner_initial.as_deref(), Some("E"));
+        assert!(tasks_snap.rows[0].is_shared);
         assert!(!tasks_snap.rows[0].completed);
         assert!(tasks_snap.rows[0].partner_completed);
         assert!(tasks_snap.rows[1].shared_item_id.is_none());
 
         assert_eq!(routines_snap.rows.len(), 1);
         assert_eq!(routines_snap.rows[0].shared_item_id.as_deref(), Some("sr1"));
+        assert!(routines_snap.rows[0].is_shared);
         assert!(!routines_snap.rows[0].partner_completed);
 
         let metrics = layout::compute_widget_layout(tasks_snap.rows.len(), 1040.0);

@@ -10,9 +10,10 @@ pub mod updater;
 pub mod win_widget;
 
 use crate::domain::{
-    build_scientific_feedback, eval_meta_key, evaluate_habit_graduation, execute_day_rollover,
-    log_meta_key, merge_sync_payloads, now_millis, score_for_log, shared_completion_date_for,
-    should_ask_difficulty, task_meta_key, today_date_key, toggle_local_shared_completion,
+    build_scientific_feedback, compute_today_total_score, eval_meta_key, evaluate_habit_graduation,
+    execute_day_rollover, log_meta_key, merge_sync_payloads, now_millis, parse_shared_status,
+    score_for_log, set_local_shared_status, shared_completion_date_for, should_ask_difficulty,
+    task_meta_key, today_date_key, SharedCompletionStatus, SHARED_STATUS_DONE, SHARED_STATUS_SKIPPED,
 };
 use crate::models::{
     ActionFeedbackResponse, ActiveFocusSession, AuthSignUpResponse, DesktopLocalState, FocusPhase,
@@ -55,7 +56,9 @@ pub struct AppRuntime {
     pub sync_client: Arc<GitHubGistClient>,
     pub supabase_client: Arc<SupabaseRestClient>,
     pub push_notify: Arc<Notify>,
+    pub profile_sync_notify: Arc<Notify>,
     pub realtime_wake: Arc<Notify>,
+    pub last_synced_profile_sig: Arc<Mutex<Option<String>>>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub native_widgets: Arc<Mutex<Option<NativeWidgetManager>>>,
     pub popover_idle: Arc<Mutex<PopoverIdleTracker>>,
@@ -88,6 +91,9 @@ impl AppRuntime {
         self.save_to_disk(&snapshot);
         self.refresh_native_widgets(&snapshot);
         let _ = app.emit("kokina-state-updated", &snapshot);
+        if snapshot.supabase_config.is_authenticated() {
+            self.profile_sync_notify.notify_one();
+        }
         if trigger_push
             && (snapshot.supabase_config.is_authenticated()
                 || !snapshot.sync_config.token.trim().is_empty())
@@ -1489,7 +1495,33 @@ async fn refresh_social_state(app: &AppHandle, runtime: &AppRuntime) -> Result<(
 
     let friendships_val = friendships.unwrap_or(prev_social.friendships);
     let items_val = shared_items.unwrap_or(prev_social.shared_items);
-    let completions_val = shared_completions.unwrap_or(prev_social.shared_completions);
+    let prev_logged_map: HashMap<(String, String, String), String> = prev_social
+        .shared_completions
+        .iter()
+        .filter(|c| !c.logged_date_key.is_empty())
+        .map(|c| {
+            (
+                (c.item_id.clone(), c.user_id.clone(), c.completion_date.clone()),
+                c.logged_date_key.clone(),
+            )
+        })
+        .collect();
+    let completions_val: Vec<_> = shared_completions
+        .unwrap_or(prev_social.shared_completions)
+        .into_iter()
+        .map(|mut c| {
+            if c.logged_date_key.is_empty() {
+                if let Some(prev_key) = prev_logged_map.get(&(
+                    c.item_id.clone(),
+                    c.user_id.clone(),
+                    c.completion_date.clone(),
+                )) {
+                    c.logged_date_key = prev_key.clone();
+                }
+            }
+            c
+        })
+        .collect();
 
     let mut related_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     related_ids.insert(uid.clone());
@@ -1577,40 +1609,52 @@ async fn finalize_authenticated_session(
     Ok(sync_msg)
 }
 
-async fn toggle_shared_completion_internal(
+async fn set_shared_item_status_internal(
     app: &AppHandle,
     runtime: &AppRuntime,
     item_id: String,
     item_type: String,
+    status: Option<String>,
 ) -> Result<DesktopLocalState, String> {
     let Some(cfg) = ensure_fresh_supabase_config(app, runtime).await else {
         return Err("Oturum açık değil.".to_string());
     };
-    let date_key = shared_completion_date_for(&item_type, &today_date_key());
+    let local_today = today_date_key();
+    let date_key = shared_completion_date_for(&item_type, &local_today);
+    let normalized_status = status.as_deref().map(|s| {
+        if s.trim().eq_ignore_ascii_case(SHARED_STATUS_SKIPPED) {
+            SHARED_STATUS_SKIPPED
+        } else {
+            SHARED_STATUS_DONE
+        }
+    });
 
-    let (prev_completions, is_now_completed) = {
+    let prev_completions = {
         let mut s = runtime.state.lock().unwrap();
         let prev = s.social.shared_completions.clone();
-        let now_checked = toggle_local_shared_completion(
+        set_local_shared_status(
             &mut s.social.shared_completions,
             &item_id,
             &cfg.user_id,
             &date_key,
+            normalized_status,
+            &local_today,
         );
-        (prev, now_checked)
+        prev
     };
     let optimistic_state = runtime.persist_and_broadcast(app, false);
 
-    let push_res = if is_now_completed {
+    let push_res = if let Some(st) = normalized_status {
         runtime
             .supabase_client
-            .insert_shared_completion(
+            .upsert_shared_completion(
                 &cfg.project_url,
                 &cfg.publishable_key,
                 &cfg.access_token,
                 &item_id,
                 &cfg.user_id,
                 &date_key,
+                st,
             )
             .await
     } else {
@@ -1637,6 +1681,133 @@ async fn toggle_shared_completion_internal(
     }
 
     Ok(optimistic_state)
+}
+
+async fn toggle_shared_completion_internal(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    item_id: String,
+    item_type: String,
+) -> Result<DesktopLocalState, String> {
+    let local_today = today_date_key();
+    let date_key = shared_completion_date_for(&item_type, &local_today);
+    let next_status = {
+        let s = runtime.state.lock().unwrap();
+        let uid = &s.supabase_config.user_id;
+        let already_done = s.social.shared_completions.iter().any(|c| {
+            c.item_id == item_id
+                && c.user_id == *uid
+                && c.completion_date == date_key
+                && parse_shared_status(Some(c.status.as_str())) == SharedCompletionStatus::Done
+        });
+        if already_done {
+            None
+        } else {
+            Some(SHARED_STATUS_DONE.to_string())
+        }
+    };
+    set_shared_item_status_internal(app, runtime, item_id, item_type, next_status).await
+}
+
+async fn toggle_shared_skip_internal(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    item_id: String,
+    item_type: String,
+) -> Result<DesktopLocalState, String> {
+    let local_today = today_date_key();
+    let date_key = shared_completion_date_for(&item_type, &local_today);
+    let next_status = {
+        let s = runtime.state.lock().unwrap();
+        let uid = &s.supabase_config.user_id;
+        let already_skipped = s.social.shared_completions.iter().any(|c| {
+            c.item_id == item_id
+                && c.user_id == *uid
+                && c.completion_date == date_key
+                && parse_shared_status(Some(c.status.as_str())) == SharedCompletionStatus::Skipped
+        });
+        if already_skipped {
+            None
+        } else {
+            Some(SHARED_STATUS_SKIPPED.to_string())
+        }
+    };
+    set_shared_item_status_internal(app, runtime, item_id, item_type, next_status).await
+}
+
+fn toggle_widget_skip_task_internal(
+    app: &AppHandle,
+    runtime: &AppRuntime,
+    task_id: i64,
+) -> Result<DesktopLocalState, String> {
+    let now = now_millis();
+    let date_key = today_date_key();
+    let use_supabase = {
+        let mut s = runtime.state.lock().unwrap();
+        let task = s
+            .payload
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .cloned()
+            .ok_or_else(|| "Görev bulunamadı.".to_string())?;
+
+        let already_skipped = s
+            .payload
+            .task_logs
+            .iter()
+            .any(|l| l.task_id == task_id && l.date_key == date_key && l.status == LogStatus::Skipped);
+
+        if already_skipped {
+            s.payload.task_logs.retain(|l| {
+                !(l.task_id == task_id && l.date_key == date_key && l.status == LogStatus::Skipped)
+            });
+        } else {
+            s.payload
+                .task_logs
+                .retain(|l| !(l.task_id == task_id && l.date_key == date_key));
+            let new_id = next_id_from_logs(&s.payload.task_logs);
+            s.payload.task_logs.push(TaskLogDto {
+                id: new_id,
+                task_id: task.id,
+                task_title_snapshot: task.title,
+                task_type_snapshot: task.task_type,
+                date_key: date_key.clone(),
+                status: LogStatus::Skipped,
+                pre_tension_score: Some(task.resistance_score),
+                post_difficulty_score: None,
+                used_timer_minutes: None,
+                skip_reason: Some(SkipReason::Fatigue),
+                logged_at: now,
+            });
+        }
+        if let Some(t) = s.payload.tasks.iter_mut().find(|t| t.id == task_id) {
+            t.updated_at = now;
+        }
+        s.payload
+            .item_updated_at_millis
+            .insert(task_meta_key(task_id), now);
+        s.payload
+            .item_updated_at_millis
+            .insert(log_meta_key(task_id, &date_key), now);
+        s.payload
+            .item_updated_at_millis
+            .insert(eval_meta_key(task_id, &date_key), now);
+        s.payload
+            .pending_evaluations
+            .retain(|p| !(p.task_id == task_id && (p.date_key.is_empty() || p.date_key == date_key)));
+        s.supabase_config.is_authenticated()
+    };
+
+    let state = runtime.persist_and_broadcast(app, !use_supabase);
+    if use_supabase {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let rt = app_clone.state::<AppRuntime>();
+            let _ = perform_supabase_sync(&app_clone, &rt, true).await;
+        });
+    }
+    Ok(state)
 }
 
 #[tauri::command]
@@ -1759,6 +1930,9 @@ fn auth_sign_out(
         };
         s.social = SocialCacheState::default();
         s.realtime_connected = false;
+    }
+    if let Ok(mut sig) = runtime.last_synced_profile_sig.lock() {
+        *sig = None;
     }
     runtime.persist_and_broadcast(&app, false)
 }
@@ -1887,6 +2061,17 @@ async fn toggle_shared_completion(
     item_type: String,
 ) -> Result<DesktopLocalState, String> {
     toggle_shared_completion_internal(&app, &runtime, item_id, item_type).await
+}
+
+#[tauri::command]
+async fn set_shared_item_status(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    item_id: String,
+    item_type: String,
+    status: Option<String>,
+) -> Result<DesktopLocalState, String> {
+    set_shared_item_status_internal(&app, &runtime, item_id, item_type, status).await
 }
 
 #[tauri::command]
@@ -2071,6 +2256,77 @@ fn spawn_background_loops(app: AppHandle) {
         }
     });
 
+    // 1.5) Debounced profil puan / hedef / Off-Day senkronu (1.2 sn)
+    let app_prof = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let runtime = app_prof.state::<AppRuntime>();
+        loop {
+            runtime.profile_sync_notify.notified().await;
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            let Some(cfg) = ensure_fresh_supabase_config(&app_prof, &runtime).await else {
+                continue;
+            };
+            let today = today_date_key();
+            let (points, target, off_day) = {
+                let s = runtime.state.lock().unwrap();
+                let pts = compute_today_total_score(&s, &today).max(0);
+                let tgt = s.payload.preferences.daily_score_target.max(1);
+                let od = s.payload.preferences.is_off_day_mode;
+                (pts, tgt, od)
+            };
+            let sig = format!("{points}|{target}|{off_day}|{today}");
+            let already = runtime
+                .last_synced_profile_sig
+                .lock()
+                .map(|g| g.as_deref() == Some(sig.as_str()))
+                .unwrap_or(false);
+            if already {
+                continue;
+            }
+            let updated_at_iso = Utc::now().to_rfc3339();
+            if runtime
+                .supabase_client
+                .update_own_profile_stats(
+                    &cfg.project_url,
+                    &cfg.publishable_key,
+                    &cfg.access_token,
+                    &cfg.user_id,
+                    points,
+                    target,
+                    off_day,
+                    &today,
+                    &updated_at_iso,
+                )
+                .await
+                .is_ok()
+            {
+                if let Ok(mut g) = runtime.last_synced_profile_sig.lock() {
+                    *g = Some(sig);
+                }
+                let mut changed = false;
+                {
+                    let mut s = runtime.state.lock().unwrap();
+                    if let Some(ref mut mp) = s.social.my_profile {
+                        mp.daily_points = points;
+                        mp.daily_target = target;
+                        mp.is_off_day = off_day;
+                        mp.stats_date = today.clone();
+                        mp.updated_at = updated_at_iso.clone();
+                        let updated = mp.clone();
+                        s.social.profiles_by_id.insert(cfg.user_id.clone(), updated);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let snap = runtime.state.lock().unwrap().clone();
+                    runtime.save_to_disk(&snap);
+                    runtime.refresh_native_widgets(&snap);
+                    let _ = app_prof.emit("kokina-state-updated", &snap);
+                }
+            }
+        }
+    });
+
     // 2) Supabase Realtime WebSocket dinleyicisi (25 sn heartbeat + üstel geri çekilme)
     let app_rt = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -2135,7 +2391,8 @@ fn spawn_background_loops(app: AppHandle) {
                                 "postgres_changes": [
                                     { "event": "*", "schema": "public", "table": "friendships" },
                                     { "event": "*", "schema": "public", "table": "shared_items" },
-                                    { "event": "*", "schema": "public", "table": "shared_completions" }
+                                    { "event": "*", "schema": "public", "table": "shared_completions" },
+                                    { "event": "*", "schema": "public", "table": "profiles" }
                                 ]
                             },
                             "access_token": cfg.access_token
@@ -2150,6 +2407,7 @@ fn spawn_background_loops(app: AppHandle) {
                         let rt_inner = app_init_social.state::<AppRuntime>();
                         let _ = refresh_social_state(&app_init_social, &rt_inner).await;
                     });
+                    runtime.profile_sync_notify.notify_one();
 
                     let mut hb = tokio::time::interval(std::time::Duration::from_secs(25));
                     hb.tick().await;
@@ -2179,7 +2437,10 @@ fn spawn_background_loops(app: AppHandle) {
                                                     .and_then(|d| d.get("table"))
                                                     .and_then(|t| t.as_str())
                                                     .unwrap_or_default();
-                                                if matches!(table_name, "friendships" | "shared_items" | "shared_completions") {
+                                                if matches!(
+                                                    table_name,
+                                                    "friendships" | "shared_items" | "shared_completions" | "profiles"
+                                                ) {
                                                     let _ = refresh_social_state(&app_rt, &runtime).await;
                                                 } else if let Some(rec) = data_obj.and_then(|d| d.get("record")) {
                                                     if let Ok(env) = serde_json::from_value::<SupabaseSyncEnvelope>(rec.clone()) {
@@ -2397,7 +2658,9 @@ pub fn run() {
         sync_client: Arc::new(GitHubGistClient::new()),
         supabase_client: Arc::new(SupabaseRestClient::new()),
         push_notify: Arc::new(Notify::new()),
+        profile_sync_notify: Arc::new(Notify::new()),
         realtime_wake: Arc::new(Notify::new()),
+        last_synced_profile_sig: Arc::new(Mutex::new(None)),
         sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         native_widgets: Arc::new(Mutex::new(None)),
         popover_idle: Arc::new(Mutex::new(PopoverIdleTracker::new())),
@@ -2506,6 +2769,7 @@ pub fn run() {
                             let use_sb = rt.state.lock().unwrap().supabase_config.is_authenticated();
                             if use_sb {
                                 let _ = perform_supabase_sync(&app_clone, &rt, false).await;
+                                let _ = refresh_social_state(&app_clone, &rt).await;
                             } else {
                                 let _ = perform_sync_now(&app_clone, &rt, false, false).await;
                             }
@@ -2560,11 +2824,28 @@ pub fn run() {
                             let rt = app_h.state::<AppRuntime>();
                             let _ = toggle_widget_task_internal(&app_h, &rt, task_id);
                         }
+                        NativeWidgetAction::SkipTask(task_id) => {
+                            let rt = app_h.state::<AppRuntime>();
+                            let _ = toggle_widget_skip_task_internal(&app_h, &rt, task_id);
+                        }
                         NativeWidgetAction::ToggleSharedItem(item_id, item_type) => {
                             let app_async = app_h.clone();
                             tauri::async_runtime::spawn(async move {
                                 let rt = app_async.state::<AppRuntime>();
                                 let _ = toggle_shared_completion_internal(
+                                    &app_async,
+                                    &rt,
+                                    item_id,
+                                    item_type,
+                                )
+                                .await;
+                            });
+                        }
+                        NativeWidgetAction::SkipSharedItem(item_id, item_type) => {
+                            let app_async = app_h.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let rt = app_async.state::<AppRuntime>();
+                                let _ = toggle_shared_skip_internal(
                                     &app_async,
                                     &rt,
                                     item_id,
@@ -2657,6 +2938,7 @@ pub fn run() {
             remove_friend,
             create_shared_item,
             toggle_shared_completion,
+            set_shared_item_status,
             delete_shared_item,
             sync_primary_now,
             check_updates_now,

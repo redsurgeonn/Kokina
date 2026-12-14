@@ -1,6 +1,6 @@
 use super::layout::{
-    compute_widget_layout, BOTTOM_PAD_DIP, HEADER_HEIGHT_DIP, ROW_HEIGHT_DIP, TOP_LIST_PAD_DIP,
-    WIDGET_WIDTH_DIP,
+    compute_snapped_rect, compute_widget_layout, SnapRect, BOTTOM_PAD_DIP, HEADER_HEIGHT_DIP,
+    ROW_HEIGHT_DIP, TOP_LIST_PAD_DIP, WIDGET_WIDTH_DIP,
 };
 use super::{
     NativeWidgetAction, NativeWidgetKind, NativeWidgetSnapshot, SharedWidgetSnapshots,
@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
@@ -40,25 +41,27 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
-    MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO,
-    BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    MonitorFromRect, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB,
+    BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, PostMessageW, PostThreadMessageW, RegisterClassExW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT, GWLP_USERDATA, GWL_EXSTYLE,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
-    WINDOWPOS, WM_APP, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    GetWindowLongPtrW, GetWindowRect, IsWindowVisible, PostMessageW, PostThreadMessageW,
+    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT,
+    GWLP_USERDATA, GWL_EXSTYLE, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, SPI_GETWORKAREA,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOWPOS, WM_APP, WM_DPICHANGED,
+    WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING,
     WM_NCDESTROY, WM_QUIT, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -144,12 +147,14 @@ pub fn spawn_widget_thread(
 
             let tasks_state = Box::new(WidgetWindowState::new(
                 NativeWidgetKind::Tasks,
+                Arc::clone(&routines_hwnd),
                 Arc::clone(&snapshots),
                 Arc::clone(&on_action),
                 renderer.clone(),
             ));
             let routines_state = Box::new(WidgetWindowState::new(
                 NativeWidgetKind::Routines,
+                Arc::clone(&tasks_hwnd),
                 Arc::clone(&snapshots),
                 Arc::clone(&on_action),
                 renderer.clone(),
@@ -257,7 +262,7 @@ struct D2DRenderer {
     title_format: Option<IDWriteTextFormat>,
     row_format: Option<IDWriteTextFormat>,
     badge_format: Option<IDWriteTextFormat>,
-    partner_format: Option<IDWriteTextFormat>,
+    skip_format: Option<IDWriteTextFormat>,
     empty_format: Option<IDWriteTextFormat>,
 }
 
@@ -299,9 +304,9 @@ impl D2DRenderer {
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         );
-        let partner_format = Self::make_format(
+        let skip_format = Self::make_format(
             &dwrite_factory,
-            9.5,
+            10.5,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
         );
@@ -319,7 +324,7 @@ impl D2DRenderer {
             title_format,
             row_format,
             badge_format,
-            partner_format,
+            skip_format,
             empty_format,
         }
     }
@@ -364,6 +369,7 @@ enum HoverTarget {
     LockBtn,
     LayerBtn,
     Row(usize),
+    RowSkip(usize),
 }
 
 struct DibSurface {
@@ -432,6 +438,7 @@ impl Drop for DibSurface {
 
 struct WidgetWindowState {
     hwnd: HWND,
+    sibling_hwnd: Arc<AtomicIsize>,
     kind: NativeWidgetKind,
     snapshots: Arc<Mutex<SharedWidgetSnapshots>>,
     on_action: Arc<dyn Fn(NativeWidgetAction) + Send + Sync>,
@@ -455,12 +462,14 @@ struct WidgetWindowState {
 impl WidgetWindowState {
     fn new(
         kind: NativeWidgetKind,
+        sibling_hwnd: Arc<AtomicIsize>,
         snapshots: Arc<Mutex<SharedWidgetSnapshots>>,
         on_action: Arc<dyn Fn(NativeWidgetAction) + Send + Sync>,
         renderer: RcRenderer,
     ) -> Self {
         Self {
             hwnd: HWND(null_mut()),
+            sibling_hwnd,
             kind,
             snapshots,
             on_action,
@@ -521,6 +530,74 @@ impl WidgetWindowState {
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
             rect
+        }
+    }
+
+    fn snap_rect_in_place(&self, rect: &mut RECT) {
+        unsafe {
+            let alt_down = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+            if alt_down {
+                return;
+            }
+            let hmon = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+            let work_rc = if !hmon.is_invalid() {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..zeroed()
+                };
+                if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                    info.rcWork
+                } else {
+                    self.work_area_rect()
+                }
+            } else {
+                self.work_area_rect()
+            };
+
+            let sib_raw = self.sibling_hwnd.load(Ordering::Relaxed);
+            let other_snap = if sib_raw != 0 {
+                let sib = HWND(sib_raw as *mut c_void);
+                if IsWindowVisible(sib).as_bool() {
+                    let mut sib_rc = RECT::default();
+                    if GetWindowRect(sib, &mut sib_rc).is_ok() {
+                        Some(SnapRect {
+                            left: sib_rc.left,
+                            top: sib_rc.top,
+                            right: sib_rc.right,
+                            bottom: sib_rc.bottom,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let scale = self.dpi() / 96.0;
+            let snapped = compute_snapped_rect(
+                SnapRect {
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                },
+                SnapRect {
+                    left: work_rc.left,
+                    top: work_rc.top,
+                    right: work_rc.right,
+                    bottom: work_rc.bottom,
+                },
+                other_snap,
+                scale,
+                false,
+            );
+            rect.left = snapped.left;
+            rect.top = snapped.top;
+            rect.right = snapped.right;
+            rect.bottom = snapped.bottom;
         }
     }
 
@@ -724,24 +801,14 @@ impl WidgetWindowState {
             let check_brush = rt.CreateSolidColorBrush(&check_icon_color, None).ok();
             let row_hover_brush = rt.CreateSolidColorBrush(&row_hover_color, None).ok();
             let btn_hover_brush = rt.CreateSolidColorBrush(&btn_hover_color, None).ok();
-            let emerald_fill_color = if is_dark {
-                rgba(46, 184, 114, 0.96)
-            } else {
-                rgba(31, 163, 99, 0.96)
-            };
-            let emerald_on_color = if is_dark {
-                rgba(4, 33, 18, 0.96)
-            } else {
-                rgba(255, 255, 255, 0.98)
-            };
-            let partner_ring_color = if is_dark {
-                rgba(176, 184, 196, 0.42)
-            } else {
-                rgba(82, 93, 107, 0.45)
-            };
-            let emerald_fill_brush = rt.CreateSolidColorBrush(&emerald_fill_color, None).ok();
-            let emerald_on_brush = rt.CreateSolidColorBrush(&emerald_on_color, None).ok();
-            let partner_ring_brush = rt.CreateSolidColorBrush(&partner_ring_color, None).ok();
+            let mini_dim_berry = rt.CreateSolidColorBrush(&rgba(138, 106, 106, 0.42), None).ok();
+            let mini_dim_leaf = rt.CreateSolidColorBrush(&rgba(94, 116, 105, 0.42), None).ok();
+            let mini_lit_berry = rt.CreateSolidColorBrush(&rgba(220, 38, 38, 1.0), None).ok();
+            let mini_lit_leaf = rt.CreateSolidColorBrush(&rgba(46, 184, 114, 1.0), None).ok();
+            let skip_active_fill = rt.CreateSolidColorBrush(
+                &if is_dark { rgba(255, 255, 255, 0.10) } else { rgba(0, 0, 0, 0.08) },
+                None,
+            ).ok();
 
             let card_rect = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -910,7 +977,8 @@ impl WidgetWindowState {
                         continue;
                     }
 
-                    if self.hover == HoverTarget::Row(idx) {
+                    let is_row_hovered = matches!(self.hover, HoverTarget::Row(i) | HoverTarget::RowSkip(i) if i == idx);
+                    if is_row_hovered {
                         if let Some(ref hb) = row_hover_brush {
                             let hrect = D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F {
@@ -975,10 +1043,17 @@ impl WidgetWindowState {
                     }
 
                     // Title text via DirectWrite TextLayout (supports strikethrough + ellipsis)
-                    let active_text_brush = if row.completed { &muted_brush } else { &text_brush };
+                    let active_text_brush = if row.completed || row.skipped { &muted_brush } else { &text_brush };
                     if let (Some(ref fmt), Some(ref tb)) = (&renderer.row_format, active_text_brush) {
                         let wide: Vec<u16> = row.title.encode_utf16().collect();
-                        let max_w = (w - 38.0 - 44.0).max(40.0);
+                        let right_reserve = if row.is_shared {
+                            if is_row_hovered || row.skipped { 70.0 } else { 42.0 }
+                        } else if is_row_hovered || row.skipped {
+                            54.0
+                        } else {
+                            44.0
+                        };
+                        let max_w = (w - 38.0 - right_reserve).max(40.0);
                         if let Ok(text_layout) = renderer.dwrite_factory.CreateTextLayout(
                             &wide,
                             fmt,
@@ -1003,58 +1078,75 @@ impl WidgetWindowState {
                         }
                     }
 
-                    // Right edge: partner badge for shared items OR faint score/streak badge for personal items
-                    if let Some(ref initial) = row.partner_initial {
-                        let cx = w - 23.0;
-                        let r = 8.5;
-                        let ellipse = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: r,
-                            radiusY: r,
-                        };
-                        if row.partner_completed {
-                            if let Some(ref eb) = emerald_fill_brush {
-                                rt.FillEllipse(&ellipse, eb);
-                            }
-                        } else if let Some(ref rb) = partner_ring_brush {
-                            rt.DrawEllipse(&ellipse, rb, 1.25, None);
-                        }
-                        let letter_brush = if row.partner_completed {
-                            &emerald_on_brush
+                    // Compact "Pas" button (shown on hover or when already skipped)
+                    let show_skip = is_row_hovered || row.skipped;
+                    if show_skip {
+                        let (skip_l, skip_r) = if row.is_shared {
+                            (w - 64.0, w - 35.0)
                         } else {
-                            &muted_brush
+                            (w - 44.0, w - 13.0)
                         };
-                        if let (Some(ref fmt), Some(ref lb)) = (&renderer.partner_format, letter_brush) {
-                            let wide: Vec<u16> = initial.encode_utf16().collect();
+                        if self.hover == HoverTarget::RowSkip(idx) || row.skipped {
+                            if let Some(ref sb) = skip_active_fill {
+                                let pill = D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: skip_l,
+                                        top: cy - 8.5,
+                                        right: skip_r,
+                                        bottom: cy + 8.5,
+                                    },
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                };
+                                rt.FillRoundedRectangle(&pill, sb);
+                            }
+                        }
+                        if let (Some(ref fmt), Some(ref tb)) = (
+                            &renderer.skip_format,
+                            if self.hover == HoverTarget::RowSkip(idx) { &text_brush } else { &muted_brush },
+                        ) {
+                            let wide: Vec<u16> = "Pas".encode_utf16().collect();
                             rt.DrawText(
                                 &wide,
                                 fmt,
                                 &D2D_RECT_F {
-                                    left: cx - r,
-                                    top: cy - r,
-                                    right: cx + r,
-                                    bottom: cy + r,
+                                    left: skip_l,
+                                    top: cy - 8.5,
+                                    right: skip_r,
+                                    bottom: cy + 8.5,
                                 },
-                                lb,
+                                tb,
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
                             );
                         }
-                    } else if let (Some(ref fmt), Some(ref mb)) = (&renderer.badge_format, &muted_brush) {
-                        let wide: Vec<u16> = row.badge_text.encode_utf16().collect();
-                        rt.DrawText(
-                            &wide,
-                            fmt,
-                            &D2D_RECT_F {
-                                left: w - 48.0,
-                                top: row_top,
-                                right: w - 14.0,
-                                bottom: row_bot,
-                            },
-                            mb,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
+                    }
+
+                    // Right edge: pure Direct2D mini Kokina vector for shared items OR faint badge for personal items
+                    if row.is_shared {
+                        let cx = w - 21.0;
+                        let berry_b = if row.partner_completed { &mini_lit_berry } else { &mini_dim_berry };
+                        let leaf_b = if row.partner_completed { &mini_lit_leaf } else { &mini_dim_leaf };
+                        if let (Some(bb), Some(lb)) = (berry_b.as_ref(), leaf_b.as_ref()) {
+                            draw_mini_partner_kokina(&renderer.d2d_factory, &rt, bb, lb, cx, cy);
+                        }
+                    } else if !show_skip {
+                        if let (Some(ref fmt), Some(ref mb)) = (&renderer.badge_format, &muted_brush) {
+                            let wide: Vec<u16> = row.badge_text.encode_utf16().collect();
+                            rt.DrawText(
+                                &wide,
+                                fmt,
+                                &D2D_RECT_F {
+                                    left: w - 48.0,
+                                    top: row_top,
+                                    right: w - 14.0,
+                                    bottom: row_bot,
+                                },
+                                mb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
                     }
                 }
             }
@@ -1105,7 +1197,7 @@ impl WidgetWindowState {
         (px_x / scale, px_y / scale)
     }
 
-    fn hit_test_hover(&self, x_dip: f32, y_dip: f32, row_count: usize, height_dip: f32) -> HoverTarget {
+    fn hit_test_hover(&self, x_dip: f32, y_dip: f32, snap: &NativeWidgetSnapshot, height_dip: f32) -> HoverTarget {
         if y_dip <= HEADER_HEIGHT_DIP {
             let lock_x = WIDGET_WIDTH_DIP - 42.0;
             let layer_x = WIDGET_WIDTH_DIP - 19.0;
@@ -1120,11 +1212,19 @@ impl WidgetWindowState {
 
         let list_top = HEADER_HEIGHT_DIP + TOP_LIST_PAD_DIP;
         let list_bottom = height_dip - BOTTOM_PAD_DIP;
-        if y_dip >= list_top && y_dip <= list_bottom && row_count > 0 {
+        if y_dip >= list_top && y_dip <= list_bottom && !snap.rows.is_empty() {
             let idx_f = ((y_dip - list_top + self.scroll_offset_dip) / ROW_HEIGHT_DIP).floor();
             if idx_f >= 0.0 {
                 let idx = idx_f as usize;
-                if idx < row_count {
+                if let Some(row) = snap.rows.get(idx) {
+                    let (skip_l, skip_r) = if row.is_shared {
+                        (WIDGET_WIDTH_DIP - 64.0, WIDGET_WIDTH_DIP - 35.0)
+                    } else {
+                        (WIDGET_WIDTH_DIP - 44.0, WIDGET_WIDTH_DIP - 13.0)
+                    };
+                    if x_dip >= skip_l && x_dip <= skip_r {
+                        return HoverTarget::RowSkip(idx);
+                    }
                     return HoverTarget::Row(idx);
                 }
             }
@@ -1143,19 +1243,30 @@ impl WidgetWindowState {
                         self.drag_moved = true;
                     }
                     if self.drag_moved {
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(self.hwnd, &mut wr);
+                        let cur_w = (wr.right - wr.left).max(1);
+                        let cur_h = (wr.bottom - wr.top).max(1);
                         let nx = self.drag_start_win_pos.x + dx;
                         let ny = self.drag_start_win_pos.y + dy;
+                        let mut proposed = RECT {
+                            left: nx,
+                            top: ny,
+                            right: nx + cur_w,
+                            bottom: ny + cur_h,
+                        };
+                        self.snap_rect_in_place(&mut proposed);
                         let _ = SetWindowPos(
                             self.hwnd,
                             None,
-                            nx,
-                            ny,
+                            proposed.left,
+                            proposed.top,
                             0,
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
-                        self.last_x = Some(nx);
-                        self.last_y = Some(ny);
+                        self.last_x = Some(proposed.left);
+                        self.last_y = Some(proposed.top);
                     }
                 }
             }
@@ -1183,7 +1294,7 @@ impl WidgetWindowState {
         let work_h_dip = ((work.bottom - work.top).max(200) as f32) / scale;
         let layout = compute_widget_layout(snap.rows.len(), work_h_dip);
         let (x_dip, y_dip) = self.dip_from_client(lparam);
-        let next_hover = self.hit_test_hover(x_dip, y_dip, snap.rows.len(), layout.height_dip);
+        let next_hover = self.hit_test_hover(x_dip, y_dip, &snap, layout.height_dip);
         if next_hover != self.hover {
             self.hover = next_hover;
             self.repaint_only();
@@ -1198,7 +1309,7 @@ impl WidgetWindowState {
         let work = self.work_area_rect();
         let work_h_dip = ((work.bottom - work.top).max(200) as f32) / scale;
         let layout = compute_widget_layout(snap.rows.len(), work_h_dip);
-        let hit = self.hit_test_hover(x_dip, y_dip, snap.rows.len(), layout.height_dip);
+        let hit = self.hit_test_hover(x_dip, y_dip, &snap, layout.height_dip);
 
         match hit {
             HoverTarget::LockBtn => {
@@ -1224,6 +1335,23 @@ impl WidgetWindowState {
                     }
                 } else {
                     (self.on_action)(NativeWidgetAction::OpenPopover);
+                }
+                return;
+            }
+            HoverTarget::RowSkip(idx) => {
+                if let Some(row) = snap.rows.get(idx) {
+                    if let Some(ref shared_id) = row.shared_item_id {
+                        let stype = row
+                            .shared_item_type
+                            .clone()
+                            .unwrap_or_else(|| "task".to_string());
+                        (self.on_action)(NativeWidgetAction::SkipSharedItem(
+                            shared_id.clone(),
+                            stype,
+                        ));
+                    } else {
+                        (self.on_action)(NativeWidgetAction::SkipTask(row.task_id));
+                    }
                 }
                 return;
             }
@@ -1304,6 +1432,60 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
         b: (b as f32) / 255.0,
         a,
     }
+}
+
+unsafe fn draw_mini_partner_kokina(
+    d2d_factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    berry_brush: &ID2D1SolidColorBrush,
+    leaf_brush: &ID2D1SolidColorBrush,
+    cx: f32,
+    cy: f32,
+) {
+    // 18x18 DIP kare alanda saf Direct2D mini Kokina: üstte kırmızı meyve + altta sap ve iki minik zümrüt yaprak
+    let s = 0.18_f32; // 100-unit viewbox -> 18px
+    let ox = cx - 50.0 * s;
+    let oy = cy - 50.0 * s;
+    let px = |vx: f32, vy: f32| D2D_POINT_2F {
+        x: ox + vx * s,
+        y: oy + vy * s,
+    };
+
+    rt.DrawLine(px(50.0, 62.0), px(50.0, 82.0), leaf_brush, 1.35, None);
+
+    if let Ok(geo) = d2d_factory.CreatePathGeometry() {
+        if let Ok(sink) = geo.Open() {
+            // Sol yaprak
+            sink.BeginFigure(px(50.0, 77.0), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(px(36.0, 70.0));
+            sink.AddLine(px(28.0, 77.0));
+            sink.AddLine(px(16.0, 81.0));
+            sink.AddLine(px(28.0, 87.0));
+            sink.AddLine(px(36.0, 92.0));
+            sink.AddLine(px(50.0, 83.0));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+
+            // Sağ yaprak
+            sink.BeginFigure(px(50.0, 77.0), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(px(64.0, 70.0));
+            sink.AddLine(px(72.0, 77.0));
+            sink.AddLine(px(84.0, 81.0));
+            sink.AddLine(px(72.0, 87.0));
+            sink.AddLine(px(64.0, 92.0));
+            sink.AddLine(px(50.0, 83.0));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+
+            let _ = sink.Close();
+            rt.FillGeometry(&geo, leaf_brush, None);
+        }
+    }
+
+    let berry = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+        point: px(50.0, 39.0),
+        radiusX: 31.0 * s,
+        radiusY: 31.0 * s,
+    };
+    rt.FillEllipse(&berry, berry_brush);
 }
 
 unsafe fn draw_lock_icon(
@@ -1518,6 +1700,27 @@ unsafe extern "system" fn widget_wnd_proc(
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             state.sync_from_snapshot(false);
+            LRESULT(0)
+        }
+        WM_MOVING => {
+            if !state.current_locked {
+                let rect = &mut *(lparam.0 as *mut RECT);
+                state.snap_rect_in_place(rect);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_EXITSIZEMOVE => {
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok() {
+                state.last_x = Some(wr.left);
+                state.last_y = Some(wr.top);
+                (state.on_action)(NativeWidgetAction::SavePosition(
+                    state.kind,
+                    wr.left,
+                    wr.top,
+                ));
+            }
             LRESULT(0)
         }
         WM_WINDOWPOSCHANGING => {

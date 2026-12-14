@@ -5,7 +5,15 @@ export type ThemeMode = "DARK" | "LIGHT";
 export type HabitTrackingMode = "AUTO" | "ALWAYS_ASK" | "OFF";
 export type FocusPhase = "FOCUS" | "BREAK";
 export type WidgetLayerMode = "DESKTOP_PINNED" | "ALWAYS_ON_TOP";
-export type KokinaMood = "CALM" | "PROUD" | "FOCUSED" | "SLEEPY" | "EMPATHETIC" | "ROTTEN";
+export type KokinaMood =
+  | "CALM"
+  | "PROUD"
+  | "FOCUSED"
+  | "SLEEPY"
+  | "NIGHT_TIRED"
+  | "MORNING_FRESH"
+  | "EMPATHETIC"
+  | "ROTTEN";
 
 export interface TaskDto {
   id: number;
@@ -139,6 +147,57 @@ export interface UserProfile {
   id: string;
   displayName: string;
   friendCode: string;
+  dailyPoints?: number;
+  dailyTarget?: number;
+  isOffDay?: boolean;
+  statsDate?: string;
+  updatedAt?: string;
+  mascotConfig?: Record<string, unknown> | null;
+}
+
+export interface EffectiveDailyStats {
+  dailyPoints: number;
+  dailyTarget: number;
+  isOffDay: boolean;
+  isCurrentDay: boolean;
+}
+
+export function effectiveProfileStatsForDate(
+  profile: UserProfile | undefined | null,
+  localTodayKey: string
+): EffectiveDailyStats {
+  const target = Math.max(1, profile?.dailyTarget ?? 150);
+  const today = localTodayKey.trim();
+  if (profile && today && (profile.statsDate ?? "").trim() === today) {
+    return {
+      dailyPoints: Math.max(0, profile.dailyPoints ?? 0),
+      dailyTarget: target,
+      isOffDay: Boolean(profile.isOffDay),
+      isCurrentDay: true,
+    };
+  }
+  return {
+    dailyPoints: 0,
+    dailyTarget: target,
+    isOffDay: false,
+    isCurrentDay: false,
+  };
+}
+
+export function resolveKokinaMood(
+  hourOfDay: number,
+  dailyPoints: number,
+  dailyTarget: number,
+  isOffDay: boolean
+): KokinaMood {
+  if (isOffDay) return "SLEEPY";
+  const hour = ((hourOfDay % 24) + 24) % 24;
+  if (hour >= 23 || hour <= 4) return "NIGHT_TIRED";
+  const pct = dailyTarget > 0 ? Math.floor((Math.max(0, dailyPoints) * 100) / dailyTarget) : 0;
+  if (pct >= 80) return "PROUD";
+  if (pct >= 30) return "FOCUSED";
+  if (hour >= 5 && hour <= 11) return "MORNING_FRESH";
+  return "CALM";
 }
 
 export interface FriendshipRecord {
@@ -165,6 +224,8 @@ export interface SharedCompletionRecord {
   itemId: string;
   userId: string;
   completionDate: string;
+  status?: "done" | "skipped" | string;
+  loggedDateKey?: string;
 }
 
 export interface SocialCacheState {
@@ -190,7 +251,10 @@ export interface ResolvedFriend {
   initial: string;
   isIncoming: boolean;
   status: string;
+  profile?: UserProfile;
 }
+
+export type SharedCompletionStatus = "PENDING" | "DONE" | "SKIPPED";
 
 export interface ResolvedSharedItem {
   item: SharedItemRecord;
@@ -198,8 +262,13 @@ export interface ResolvedSharedItem {
   partnerDisplayName: string;
   partnerInitial: string;
   completionDateKey: string;
+  myStatus: SharedCompletionStatus;
+  partnerStatus: SharedCompletionStatus;
   myCompleted: boolean;
+  mySkipped: boolean;
+  myHandled: boolean;
   partnerCompleted: boolean;
+  myLoggedDateKey: string;
 }
 
 export interface DesktopLocalState {
@@ -326,6 +395,21 @@ export const SKIP_REASON_LABELS: Record<SkipReason, string> = {
   NO_TIME: "Vakit Kalmadı",
 };
 
+export const DEFAULT_SHARED_ITEM_SCORE = 45;
+
+export function normalizeSharedItemType(raw: string): "task" | "routine" {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "routine" || lower === "daily_routine" || lower === "dailyroutine" || lower === "rutin") {
+    return "routine";
+  }
+  return "task";
+}
+
+export function parseSharedStatus(raw?: string | null): SharedCompletionStatus {
+  if (raw == null) return "PENDING";
+  return raw.trim().toLowerCase() === "skipped" ? "SKIPPED" : "DONE";
+}
+
 export const SHARED_TASK_SENTINEL_DATE = "1970-01-01";
 
 export function normalizeFriendCode(raw: string): string {
@@ -379,6 +463,7 @@ export function resolveFriendsByStatus(
       initial: extractInitial(displayName),
       isIncoming,
       status: f.status,
+      profile: prof,
     };
     if (f.status === "accepted") {
       if (!seenAccepted.has(partnerId)) {
@@ -404,7 +489,7 @@ export function resolveSharedItems(
   const dateKey = itemType === "routine" ? localToday : SHARED_TASK_SENTINEL_DATE;
   const out: ResolvedSharedItem[] = [];
   for (const item of social.sharedItems ?? []) {
-    if (item.isArchived || item.itemType !== itemType) continue;
+    if (item.isArchived || normalizeSharedItemType(item.itemType) !== itemType) continue;
     let partnerId = "";
     if (item.ownerId === myUserId && item.partnerId && item.partnerId !== myUserId) {
       partnerId = item.partnerId;
@@ -413,17 +498,21 @@ export function resolveSharedItems(
     } else if (item.friendshipId) {
       const fr = (social.friendships ?? []).find((f) => f.id === item.friendshipId);
       if (fr) partnerId = fr.requesterId === myUserId ? fr.addresseeId : fr.requesterId;
-    } else {
+    }
+    if (!partnerId) {
       partnerId = item.ownerId !== myUserId ? item.ownerId : item.partnerId;
     }
     if (!partnerId) continue;
 
-    const myCompleted = (social.sharedCompletions ?? []).some(
-      (c) => c.itemId === item.id && c.userId === myUserId && c.completionDate === dateKey
-    );
-    const partnerCompleted = (social.sharedCompletions ?? []).some(
-      (c) => c.itemId === item.id && c.userId === partnerId && c.completionDate === dateKey
-    );
+    let myRow: SharedCompletionRecord | undefined;
+    let partnerRow: SharedCompletionRecord | undefined;
+    for (const c of social.sharedCompletions ?? []) {
+      if (c.itemId !== item.id || c.completionDate !== dateKey) continue;
+      if (c.userId === myUserId) myRow = c;
+      else if (c.userId === partnerId) partnerRow = c;
+    }
+    const myStatus = myRow ? parseSharedStatus(myRow.status ?? "done") : "PENDING";
+    const partnerStatus = partnerRow ? parseSharedStatus(partnerRow.status ?? "done") : "PENDING";
     const partnerDisplayName = social.profilesById?.[partnerId]?.displayName?.trim() || "Arkadaş";
     out.push({
       item,
@@ -431,9 +520,40 @@ export function resolveSharedItems(
       partnerDisplayName,
       partnerInitial: extractInitial(partnerDisplayName),
       completionDateKey: dateKey,
-      myCompleted,
-      partnerCompleted,
+      myStatus,
+      partnerStatus,
+      myCompleted: myStatus === "DONE",
+      mySkipped: myStatus === "SKIPPED",
+      myHandled: myStatus !== "PENDING",
+      partnerCompleted: partnerStatus === "DONE",
+      myLoggedDateKey: myRow?.loggedDateKey ?? "",
     });
   }
   return out;
+}
+
+export function dailyScoreForSharedCompletions(
+  social: SocialCacheState | undefined,
+  myUserId: string,
+  localToday: string
+): number {
+  if (!social || !myUserId || !localToday) return 0;
+  let score = 0;
+  for (const item of social.sharedItems ?? []) {
+    if (item.isArchived) continue;
+    const normType = normalizeSharedItemType(item.itemType);
+    const dateKey = normType === "routine" ? localToday : SHARED_TASK_SENTINEL_DATE;
+    let myRow: SharedCompletionRecord | undefined;
+    for (const c of social.sharedCompletions ?? []) {
+      if (c.itemId === item.id && c.userId === myUserId && c.completionDate === dateKey) {
+        myRow = c;
+      }
+    }
+    if (!myRow) continue;
+    if (parseSharedStatus(myRow.status ?? "done") !== "DONE") continue;
+    if (normType === "routine" || (myRow.loggedDateKey ?? "").trim() === localToday.trim()) {
+      score += DEFAULT_SHARED_ITEM_SCORE;
+    }
+  }
+  return score;
 }

@@ -1,7 +1,7 @@
 use crate::models::{
     DesktopLocalState, FriendshipRecord, HabitGraduationStatus, HabitTrackingMode,
     KokinaSyncPayload, LogStatus, PendingEvaluationItem, SharedCompletionRecord, SharedItemRecord,
-    SocialCacheState, TaskDto, TaskLogDto, TaskType,
+    SocialCacheState, TaskDto, TaskLogDto, TaskType, UserProfile,
 };
 use chrono::{Local, NaiveDate};
 use std::collections::{HashMap, HashSet};
@@ -502,6 +502,69 @@ pub fn merge_sync_payloads(
 pub const SHARED_TASK_SENTINEL_DATE: &str = "1970-01-01";
 pub const SHARED_ITEM_TYPE_TASK: &str = "task";
 pub const SHARED_ITEM_TYPE_ROUTINE: &str = "routine";
+pub const SHARED_STATUS_DONE: &str = "done";
+pub const SHARED_STATUS_SKIPPED: &str = "skipped";
+pub const DEFAULT_SHARED_ITEM_SCORE: i32 = 45;
+
+pub fn normalize_shared_item_type(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "routine" | "daily_routine" | "dailyroutine" | "rutin" => SHARED_ITEM_TYPE_ROUTINE,
+        _ => SHARED_ITEM_TYPE_TASK,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedCompletionStatus {
+    Pending,
+    Done,
+    Skipped,
+}
+
+pub fn parse_shared_status(raw: Option<&str>) -> SharedCompletionStatus {
+    match raw {
+        None => SharedCompletionStatus::Pending,
+        Some(s) => {
+            if s.trim().eq_ignore_ascii_case(SHARED_STATUS_SKIPPED) {
+                SharedCompletionStatus::Skipped
+            } else {
+                SharedCompletionStatus::Done
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveDailyStats {
+    pub daily_points: i32,
+    pub daily_target: i32,
+    pub is_off_day: bool,
+    pub is_current_day: bool,
+}
+
+pub fn effective_profile_stats_for_date(
+    profile: Option<&UserProfile>,
+    local_today: &str,
+) -> EffectiveDailyStats {
+    let target = profile.map(|p| p.daily_target.max(1)).unwrap_or(150);
+    let today = local_today.trim();
+    if let Some(p) = profile {
+        if !today.is_empty() && p.stats_date.trim() == today {
+            return EffectiveDailyStats {
+                daily_points: p.daily_points.max(0),
+                daily_target: target,
+                is_off_day: p.is_off_day,
+                is_current_day: true,
+            };
+        }
+    }
+    EffectiveDailyStats {
+        daily_points: 0,
+        daily_target: target,
+        is_off_day: false,
+        is_current_day: false,
+    }
+}
 
 pub fn normalize_friend_code(raw: &str) -> String {
     raw.trim()
@@ -532,7 +595,7 @@ pub fn extract_initial(name: &str) -> String {
 }
 
 pub fn shared_completion_date_for(item_type: &str, local_today: &str) -> String {
-    if item_type == SHARED_ITEM_TYPE_ROUTINE {
+    if normalize_shared_item_type(item_type) == SHARED_ITEM_TYPE_ROUTINE {
         local_today.to_string()
     } else {
         SHARED_TASK_SENTINEL_DATE.to_string()
@@ -546,8 +609,13 @@ pub struct ResolvedSharedItem {
     pub partner_display_name: String,
     pub partner_initial: String,
     pub completion_date_key: String,
+    pub my_status: SharedCompletionStatus,
+    pub partner_status: SharedCompletionStatus,
     pub my_completed: bool,
+    pub my_skipped: bool,
+    pub my_handled: bool,
     pub partner_completed: bool,
+    pub my_logged_date_key: String,
 }
 
 pub fn partner_id_for_shared_item(
@@ -570,10 +638,12 @@ pub fn partner_id_for_shared_item(
             };
         }
     }
-    if item.owner_id != my_user_id {
+    if item.owner_id != my_user_id && !item.owner_id.is_empty() {
         item.owner_id.clone()
-    } else {
+    } else if !item.partner_id.is_empty() && item.partner_id != my_user_id {
         item.partner_id.clone()
+    } else {
+        String::new()
     }
 }
 
@@ -586,22 +656,25 @@ pub fn resolve_shared_items(
     if my_user_id.trim().is_empty() {
         return Vec::new();
     }
+    let want_type = normalize_shared_item_type(item_type);
     let mut out = Vec::new();
     for item in &social.shared_items {
-        if item.is_archived || item.item_type != item_type {
+        if item.is_archived || normalize_shared_item_type(&item.item_type) != want_type {
             continue;
         }
         let partner_id = partner_id_for_shared_item(item, &social.friendships, my_user_id);
         if partner_id.is_empty() {
             continue;
         }
-        let date_key = shared_completion_date_for(&item.item_type, local_today);
-        let my_completed = social.shared_completions.iter().any(|c| {
+        let date_key = shared_completion_date_for(want_type, local_today);
+        let my_row = social.shared_completions.iter().rfind(|c| {
             c.item_id == item.id && c.user_id == my_user_id && c.completion_date == date_key
         });
-        let partner_completed = social.shared_completions.iter().any(|c| {
+        let partner_row = social.shared_completions.iter().rfind(|c| {
             c.item_id == item.id && c.user_id == partner_id && c.completion_date == date_key
         });
+        let my_status = parse_shared_status(my_row.map(|r| r.status.as_str()));
+        let partner_status = parse_shared_status(partner_row.map(|r| r.status.as_str()));
         let partner_display_name = social
             .profiles_by_id
             .get(&partner_id)
@@ -617,11 +690,39 @@ pub fn resolve_shared_items(
             partner_display_name,
             partner_initial,
             completion_date_key: date_key,
-            my_completed,
-            partner_completed,
+            my_status,
+            partner_status,
+            my_completed: my_status == SharedCompletionStatus::Done,
+            my_skipped: my_status == SharedCompletionStatus::Skipped,
+            my_handled: my_status != SharedCompletionStatus::Pending,
+            partner_completed: partner_status == SharedCompletionStatus::Done,
+            my_logged_date_key: my_row.map(|r| r.logged_date_key.clone()).unwrap_or_default(),
         });
     }
     out
+}
+
+pub fn set_local_shared_status(
+    completions: &mut Vec<SharedCompletionRecord>,
+    item_id: &str,
+    user_id: &str,
+    completion_date: &str,
+    status: Option<&str>,
+    logged_date_key: &str,
+) {
+    completions.retain(|c| {
+        !(c.item_id == item_id && c.user_id == user_id && c.completion_date == completion_date)
+    });
+    if let Some(st) = status {
+        completions.push(SharedCompletionRecord {
+            id: String::new(),
+            item_id: item_id.to_string(),
+            user_id: user_id.to_string(),
+            completion_date: completion_date.to_string(),
+            status: st.to_string(),
+            logged_date_key: logged_date_key.to_string(),
+        });
+    }
 }
 
 pub fn toggle_local_shared_completion(
@@ -630,21 +731,75 @@ pub fn toggle_local_shared_completion(
     user_id: &str,
     completion_date: &str,
 ) -> bool {
-    let before = completions.len();
-    completions.retain(|c| {
-        !(c.item_id == item_id && c.user_id == user_id && c.completion_date == completion_date)
+    let exists_done = completions.iter().any(|c| {
+        c.item_id == item_id
+            && c.user_id == user_id
+            && c.completion_date == completion_date
+            && parse_shared_status(Some(c.status.as_str())) == SharedCompletionStatus::Done
     });
-    if completions.len() < before {
+    if exists_done {
+        set_local_shared_status(completions, item_id, user_id, completion_date, None, "");
         false
     } else {
-        completions.push(SharedCompletionRecord {
-            id: String::new(),
-            item_id: item_id.to_string(),
-            user_id: user_id.to_string(),
-            completion_date: completion_date.to_string(),
-        });
+        set_local_shared_status(
+            completions,
+            item_id,
+            user_id,
+            completion_date,
+            Some(SHARED_STATUS_DONE),
+            completion_date,
+        );
         true
     }
+}
+
+pub fn daily_score_for_shared_completions(
+    social: &SocialCacheState,
+    my_user_id: &str,
+    local_today: &str,
+) -> i32 {
+    if my_user_id.trim().is_empty() || local_today.trim().is_empty() {
+        return 0;
+    }
+    let mut score = 0;
+    for item in &social.shared_items {
+        if item.is_archived {
+            continue;
+        }
+        let norm_type = normalize_shared_item_type(&item.item_type);
+        let date_key = shared_completion_date_for(norm_type, local_today);
+        let Some(my_row) = social.shared_completions.iter().rfind(|c| {
+            c.item_id == item.id && c.user_id == my_user_id && c.completion_date == date_key
+        }) else {
+            continue;
+        };
+        if parse_shared_status(Some(my_row.status.as_str())) != SharedCompletionStatus::Done {
+            continue;
+        }
+        let counts_today = norm_type == SHARED_ITEM_TYPE_ROUTINE
+            || my_row.logged_date_key.trim() == local_today.trim();
+        if counts_today {
+            score += DEFAULT_SHARED_ITEM_SCORE;
+        }
+    }
+    score
+}
+
+pub fn compute_today_total_score(state: &DesktopLocalState, local_today: &str) -> i32 {
+    let tasks_by_id: HashMap<i64, &TaskDto> = state.payload.tasks.iter().map(|t| (t.id, t)).collect();
+    let personal_score: i32 = state
+        .payload
+        .task_logs
+        .iter()
+        .filter(|l| l.date_key == local_today)
+        .map(|l| score_for_log(l, &tasks_by_id))
+        .sum();
+    let shared_score = if state.supabase_config.is_authenticated() {
+        daily_score_for_shared_completions(&state.social, &state.supabase_config.user_id, local_today)
+    } else {
+        0
+    };
+    personal_score + shared_score
 }
 
 #[cfg(test)]
@@ -878,6 +1033,7 @@ mod tests {
                 id: partner.to_string(),
                 display_name: "Deniz".to_string(),
                 friend_code: "K7M-4P2".to_string(),
+                ..Default::default()
             },
         );
         social.friendships.push(FriendshipRecord {
@@ -912,18 +1068,24 @@ mod tests {
             item_id: "s-task".to_string(),
             user_id: partner.to_string(),
             completion_date: SHARED_TASK_SENTINEL_DATE.to_string(),
+            status: SHARED_STATUS_DONE.to_string(),
+            logged_date_key: "2026-12-11".to_string(),
         });
         social.shared_completions.push(SharedCompletionRecord {
             id: "c2".to_string(),
             item_id: "s-routine".to_string(),
             user_id: partner.to_string(),
             completion_date: "2026-12-10".to_string(),
+            status: SHARED_STATUS_DONE.to_string(),
+            logged_date_key: "2026-12-10".to_string(),
         });
         social.shared_completions.push(SharedCompletionRecord {
             id: "c3".to_string(),
             item_id: "s-routine".to_string(),
             user_id: me.to_string(),
             completion_date: "2026-12-11".to_string(),
+            status: SHARED_STATUS_DONE.to_string(),
+            logged_date_key: "2026-12-11".to_string(),
         });
 
         let tasks = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-11");
@@ -958,5 +1120,102 @@ mod tests {
         let tasks_final = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-11");
         assert!(!tasks_final[0].my_completed);
         assert!(tasks_final[0].partner_completed);
+    }
+
+    #[test]
+    fn shared_item_distribution_skip_status_and_score_work_consistently() {
+        let me = "u-me";
+        let partner = "u-partner";
+        let mut social = SocialCacheState::default();
+        social.shared_items.push(SharedItemRecord {
+            id: "r1".to_string(),
+            owner_id: me.to_string(),
+            partner_id: partner.to_string(),
+            friendship_id: String::new(),
+            title: "Su iç".to_string(),
+            item_type: "DAILY_ROUTINE".to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        social.shared_items.push(SharedItemRecord {
+            id: "t1".to_string(),
+            owner_id: partner.to_string(),
+            partner_id: me.to_string(),
+            friendship_id: String::new(),
+            title: "Fatura öde".to_string(),
+            item_type: "task".to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+
+        // Partner skipped routine -> must NOT mark partner_completed as true
+        set_local_shared_status(
+            &mut social.shared_completions,
+            "r1",
+            partner,
+            "2026-12-14",
+            Some(SHARED_STATUS_SKIPPED),
+            "2026-12-14",
+        );
+        // My routine done today -> adds DEFAULT_SHARED_ITEM_SCORE
+        set_local_shared_status(
+            &mut social.shared_completions,
+            "r1",
+            me,
+            "2026-12-14",
+            Some(SHARED_STATUS_DONE),
+            "2026-12-14",
+        );
+        // My task skipped today -> adds 0
+        set_local_shared_status(
+            &mut social.shared_completions,
+            "t1",
+            me,
+            SHARED_TASK_SENTINEL_DATE,
+            Some(SHARED_STATUS_SKIPPED),
+            "2026-12-14",
+        );
+
+        let routines = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_ROUTINE, "2026-12-14");
+        assert_eq!(routines.len(), 1);
+        assert!(routines[0].my_completed);
+        assert!(!routines[0].partner_completed);
+        assert_eq!(routines[0].partner_status, SharedCompletionStatus::Skipped);
+
+        let tasks = resolve_shared_items(&social, me, SHARED_ITEM_TYPE_TASK, "2026-12-14");
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].my_skipped);
+        assert!(tasks[0].my_handled);
+        assert!(!tasks[0].my_completed);
+        assert_eq!(
+            daily_score_for_shared_completions(&social, me, "2026-12-14"),
+            DEFAULT_SHARED_ITEM_SCORE
+        );
+    }
+
+    #[test]
+    fn stale_stats_date_resets_points_and_off_day_while_preserving_target() {
+        let profile = UserProfile {
+            id: "u2".to_string(),
+            display_name: "Ada".to_string(),
+            friend_code: "AA1-BB2".to_string(),
+            daily_points: 135,
+            daily_target: 200,
+            is_off_day: true,
+            stats_date: "2026-12-13".to_string(),
+            updated_at: String::new(),
+            mascot_config: serde_json::json!({ "hat": "beanie" }),
+        };
+        let stale = effective_profile_stats_for_date(Some(&profile), "2026-12-14");
+        assert_eq!(stale.daily_points, 0);
+        assert_eq!(stale.daily_target, 200);
+        assert!(!stale.is_off_day);
+        assert!(!stale.is_current_day);
+
+        let current = effective_profile_stats_for_date(Some(&profile), "2026-12-13");
+        assert_eq!(current.daily_points, 135);
+        assert_eq!(current.daily_target, 200);
+        assert!(current.is_off_day);
+        assert!(current.is_current_day);
     }
 }

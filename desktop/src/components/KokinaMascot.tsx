@@ -67,6 +67,8 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
   const leftLeafSnowRef = useRef<SVGPathElement | null>(null);
   const rightLeafSnowRef = useRef<SVGPathElement | null>(null);
   const particleRefs = useRef<(SVGCircleElement | null)[]>([]);
+  const sleepZRefs = useRef<(SVGPathElement | null)[]>([]);
+  const sleepPhaseRef = useRef(0);
 
   const spinStartRef = useRef<number | null>(null);
   const lastTriggerRef = useRef(spinTrigger);
@@ -283,21 +285,38 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       blink: number,
       orbitDeg: number
     ) => {
+      const isSleeping = effectiveMood === "SLEEPING";
+      const sleepPhase = sleepPhaseRef.current;
+      const breathWave = isSleeping ? 0.5 - 0.5 * Math.cos(sleepPhase * Math.PI * 2) : 0;
       const squashAmt = Math.abs(tilt) / 12;
-      const sx = 1 + squashAmt * 0.045;
-      const sy = 1 - squashAmt * 0.035;
+      const sx = (1 + squashAmt * 0.045) * (1 - breathWave * 0.014);
+      const sy = (1 - squashAmt * 0.035) * (1 + breathWave * 0.034);
 
       if (leafGroupRef.current) {
         leafGroupRef.current.setAttribute("transform", `rotate(${leafSwing.toFixed(2)} 50 78)`);
       }
       if (bodyGroupRef.current) {
+        const pivotY = isSleeping ? 66 : 42;
         bodyGroupRef.current.setAttribute(
           "transform",
-          `translate(50 42) rotate(${tilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-50 -42)`
+          `translate(50 ${pivotY}) rotate(${tilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(-50 -${pivotY})`
         );
       }
       if (pomPomGroupRef.current) {
         pomPomGroupRef.current.setAttribute("transform", `rotate(${pomPomAngle.toFixed(2)} 88 11)`);
+      }
+      if (isSleeping) {
+        for (let i = 0; i < 3; i++) {
+          const el = sleepZRefs.current[i];
+          if (!el) continue;
+          const p = (sleepPhase + i / 3) % 1;
+          const zx = 79 + i * 2.2 + Math.sin(p * Math.PI * 2) * 3.2;
+          const zy = 24 - p * 21;
+          const zScale = 0.58 + p * 0.46;
+          const zOpacity = p < 0.2 ? (p / 0.2) * 0.88 : p > 0.72 ? ((1 - p) / 0.28) * 0.88 : 0.88;
+          el.style.transform = `translate3d(${zx.toFixed(1)}px, ${zy.toFixed(1)}px, 0) scale(${zScale.toFixed(2)})`;
+          el.style.opacity = zOpacity.toFixed(2);
+        }
       }
 
       const orbitRad = (orbitDeg * Math.PI) / 180;
@@ -436,6 +455,10 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
         }
       }
 
+      if (effectiveMood === "SLEEPING") {
+        sleepPhaseRef.current = (sleepPhaseRef.current + dt / 4.0) % 1;
+      }
+
       applyDom(cleanTilt, cleanLeaf, cleanEye, cleanPom, blink, orbitDeg);
 
       const springSettled =
@@ -451,7 +474,11 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
       const snowAnimating = snowEnabled && !sn.sleeping;
       const stillAnimating =
-        !springSettled || spinStartRef.current !== null || blinkStartMs !== null || snowAnimating;
+        !springSettled ||
+        spinStartRef.current !== null ||
+        blinkStartMs !== null ||
+        snowAnimating ||
+        effectiveMood === "SLEEPING";
 
       if (stillAnimating) {
         rafId = requestAnimationFrame(loop);
@@ -519,7 +546,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
       applyDom(0, 0, 0, 0, 0, 0);
       scheduleNextBlink();
-      if (snowEnabled) wake();
+      if (snowEnabled || effectiveMood === "SLEEPING") wake();
     };
 
     startOrStop();
@@ -544,7 +571,7 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
 
   const mouthPath =
     effectiveMood === "FOCUSED"
-      ? "M 45 57 Q 50 61.2 55 57"
+      ? "M 44.6 56.8 Q 50 61.6 55.4 56.8"
       : effectiveMood === "EMPATHETIC"
       ? "M 45.5 57.5 Q 50 59.8 54.5 57.5"
       : effectiveMood === "PROUD"
@@ -552,7 +579,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
       : effectiveMood === "MORNING_FRESH"
       ? "M 44.4 56.0 Q 50 62.2 55.6 56.0"
       : effectiveMood === "NIGHT_TIRED"
-      ? "M 46.2 58.2 Q 50 59.2 53.8 58.2"
+      ? "M 46.4 58.6 Q 50 59.0 53.6 58.6"
+      : effectiveMood === "SLEEPING"
+      ? "M 47.0 58.0 Q 50 59.5 53.0 58.0"
       : effectiveMood === "SLEEPY"
       ? "M 46.4 58.0 Q 50 60.2 53.6 58.0"
       : effectiveMood === "ROTTEN"
@@ -624,9 +653,9 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
                 strokeWidth="2.8"
                 strokeLinecap="round"
               />
-            ) : effectiveMood === "SLEEPY" ? (
+            ) : effectiveMood === "SLEEPY" || effectiveMood === "SLEEPING" ? (
               <path
-                d={`M ${cx - 4.6} 39.6 Q ${cx} 44.2 ${cx + 4.6} 39.6`}
+                d={`M ${cx - 4.7} 39.7 Q ${cx} 44.3 ${cx + 4.7} 39.7`}
                 fill="none"
                 stroke="#14181C"
                 strokeWidth="2.7"
@@ -634,19 +663,19 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
               />
             ) : effectiveMood === "NIGHT_TIRED" ? (
               <>
-                <circle cx={cx} cy="41.5" r="3.4" fill="#14181C" />
-                <circle cx={cx + 1.2} cy="40.3" r="1.2" fill="#FFFFFF" />
+                <circle cx={cx} cy="42.4" r="3.2" fill="#14181C" />
+                <circle cx={cx + 1.0} cy="41.2" r="1.05" fill="#FFFFFF" />
                 <path
-                  d={`M ${cx - 8.4} 39.8 A 8.4 8.4 0 0 1 ${cx + 8.4} 39.8 Z`}
+                  d={`M ${cx - 8.4} 40.5 A 8.4 8.4 0 0 1 ${cx + 8.4} 40.5 Z`}
                   fill={berryColor}
                 />
                 <line
                   x1={cx - 8.2}
-                  y1="39.8"
+                  y1="40.5"
                   x2={cx + 8.2}
-                  y2="39.8"
+                  y2="40.5"
                   stroke="#14181C"
-                  strokeWidth="2.4"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                 />
               </>
@@ -675,7 +704,18 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
                   ref={idx === 0 ? leftPupilGroupRef : rightPupilGroupRef}
                   style={{ willChange: "transform" }}
                 >
-                  <circle cx={cx} cy="40" r={effectiveMood === "MORNING_FRESH" ? "4.6" : "4.1"} fill="#14181C" />
+                  <circle
+                    cx={cx}
+                    cy="40"
+                    r={
+                      effectiveMood === "MORNING_FRESH"
+                        ? "4.6"
+                        : effectiveMood === "FOCUSED"
+                        ? "4.25"
+                        : "4.1"
+                    }
+                    fill="#14181C"
+                  />
                   <circle
                     cx={cx + 1.65}
                     cy="38.35"
@@ -688,12 +728,12 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
                 </g>
                 {effectiveMood === "FOCUSED" && (
                   <line
-                    x1={cx - 6.5}
-                    y1={idx === 0 ? 34.9 : 36.3}
-                    x2={cx + 6.5}
-                    y2={idx === 0 ? 36.3 : 34.9}
+                    x1={idx === 0 ? cx - 7.8 : cx - 6.6}
+                    y1={idx === 0 ? 25.4 : 27.8}
+                    x2={idx === 0 ? cx + 6.6 : cx + 7.8}
+                    y2={idx === 0 ? 27.8 : 25.4}
                     stroke="#14181C"
-                    strokeWidth="2.6"
+                    strokeWidth="2.5"
                     strokeLinecap="round"
                   />
                 )}
@@ -753,6 +793,27 @@ export const KokinaMascot: React.FC<KokinaMascotProps> = React.memo(({
           </g>
         )}
       </g>
+
+      {/* Gece 2+ saat hareketsizlikte süzülüp solan vektör z harfleri */}
+      {effectiveMood === "SLEEPING" && (
+        <g pointerEvents="none">
+          {[0, 1, 2].map((idx) => (
+            <path
+              key={idx}
+              ref={(el) => {
+                sleepZRefs.current[idx] = el;
+              }}
+              d="M -3.1 -3.4 L 3.1 -3.4 L -3.1 3.4 L 3.1 3.4"
+              fill="none"
+              stroke="#9CA3AF"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ opacity: 0, willChange: "transform, opacity" }}
+            />
+          ))}
+        </g>
+      )}
 
       {/* Görünmez kare alanlı 14 parçacıklık mikro kar havuzu (GPU-composited) */}
       <g>

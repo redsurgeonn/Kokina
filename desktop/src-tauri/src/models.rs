@@ -457,6 +457,10 @@ pub struct UserProfile {
     #[serde(default)]
     pub updated_at: String,
     #[serde(default)]
+    pub last_active_at: Option<String>,
+    #[serde(default)]
+    pub focus_ends_at: Option<String>,
+    #[serde(default)]
     pub mascot_config: serde_json::Value,
 }
 

@@ -39,6 +39,7 @@ import {
   effectiveProfileStatsForDate,
   evaluateHabitStatus,
   formatFriendCode,
+  isFocusActiveAt,
   isNewerVersion,
   isWinterMonth,
   normalizeFriendCode,
@@ -153,6 +154,12 @@ export const PopoverApp: React.FC = () => {
   const [skipTaskTarget, setSkipTaskTarget] = useState<TaskDto | null>(null);
   const [deleteSharedTarget, setDeleteSharedTarget] = useState<ResolvedSharedItem | null>(null);
   const [editorTask, setEditorTask] = useState<TaskDto | "NEW" | null>(null);
+  const [editorShared, setEditorShared] = useState<ResolvedSharedItem | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { x: number; y: number; kind: "personal"; task: TaskDto }
+    | { x: number; y: number; kind: "shared"; shared: ResolvedSharedItem }
+    | null
+  >(null);
 
   // Focus tab state
   const [focusTaskLink, setFocusTaskLink] = useState<TaskDto | null>(null);
@@ -171,6 +178,12 @@ export const PopoverApp: React.FC = () => {
   const [otpPendingEmail, setOtpPendingEmail] = useState<string | null>(null);
   const [otpCodeInput, setOtpCodeInput] = useState("");
   const [otpCountdownSec, setOtpCountdownSec] = useState(0);
+  const [recoveryPromptOpen, setRecoveryPromptOpen] = useState(false);
+  const [recoveryPendingEmail, setRecoveryPendingEmail] = useState<string | null>(null);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
+  const [recoveryNewPassInput, setRecoveryNewPassInput] = useState("");
+  const [recoveryCountdownSec, setRecoveryCountdownSec] = useState(0);
+  const [showRecoveryPass, setShowRecoveryPass] = useState(false);
   const [friendCodeInput, setFriendCodeInput] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -181,6 +194,12 @@ export const PopoverApp: React.FC = () => {
     const t = window.setTimeout(() => setOtpCountdownSec((s) => Math.max(0, s - 1)), 1000);
     return () => window.clearTimeout(t);
   }, [otpCountdownSec]);
+
+  useEffect(() => {
+    if (recoveryCountdownSec <= 0) return;
+    const t = window.setTimeout(() => setRecoveryCountdownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [recoveryCountdownSec]);
 
   const showIsland = (text: string, mood: KokinaMood, border: string, durationMs = 4500, showOffDay = false) => {
     if (islandTimerRef.current) window.clearTimeout(islandTimerRef.current);
@@ -208,6 +227,7 @@ export const PopoverApp: React.FC = () => {
     const unlistenHide = listen("kokina-popover-hiding", () => {
       setSpinTrigger((n) => n + 1);
       setSuppressQueue(false);
+      setContextMenu(null);
     });
     const unlistenVisibility = listen<boolean>("kokina-popover-visibility", (e) => {
       setPopoverVisible(Boolean(e.payload) && !document.hidden);
@@ -258,12 +278,27 @@ export const PopoverApp: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!popoverVisible) return;
+    const syncClock = () => {
+      const now = Date.now();
+      setNowMs(now);
+      setCurrentHour(new Date(now).getHours());
+    };
+    syncClock();
     const active = state?.activeFocusSession;
-    if (!popoverVisible || !active || active.isPaused || active.completedTriggered) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const fastFocus = Boolean(active && !active.isPaused && !active.completedTriggered);
+    const id = window.setInterval(syncClock, fastFocus ? 1000 : 60_000);
     return () => window.clearInterval(id);
   }, [popoverVisible, state?.activeFocusSession]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [contextMenu]);
 
   // Uzaktan senkron/Realtime ile görev başka cihazda puanlandığında veya pas geçildiğinde açık modalı anında kapat
   useEffect(() => {
@@ -448,6 +483,13 @@ export const PopoverApp: React.FC = () => {
   };
 
   const activeFocus = state?.activeFocusSession ?? null;
+  const isLocalFocusActive = Boolean(
+    activeFocus &&
+      activeFocus.phase === "FOCUS" &&
+      !activeFocus.isPaused &&
+      !activeFocus.completedTriggered &&
+      activeFocus.endTimeMillis > nowMs
+  );
   const focusRemainingSec = activeFocus
     ? activeFocus.isPaused
       ? activeFocus.pausedRemainingSeconds
@@ -755,7 +797,20 @@ export const PopoverApp: React.FC = () => {
   );
 
   const handleSkipTarget = useCallback((task: TaskDto) => setSkipTaskTarget(task), []);
-  const handleEditTarget = useCallback((task: TaskDto) => setEditorTask(task), []);
+  const handleEditTarget = useCallback((task: TaskDto) => {
+    setEditorShared(null);
+    setEditorTask(task);
+  }, []);
+  const handleContextMenuTask = useCallback((e: React.MouseEvent, task: TaskDto) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY, kind: "personal", task });
+  }, []);
+  const handleContextMenuShared = useCallback((e: React.MouseEvent, shared: ResolvedSharedItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY, kind: "shared", shared });
+  }, []);
   const handleTickTask = useCallback((task: TaskDto) => {
     void handleDirectTick(task);
   }, [state]);
@@ -826,7 +881,16 @@ export const PopoverApp: React.FC = () => {
           mood={
             cheer
               ? "PROUD"
-              : resolveKokinaMood(currentHour, todayScore, prefs?.dailyScoreTarget ?? 150, isOffDay)
+              : resolveKokinaMood(
+                  currentHour,
+                  todayScore,
+                  prefs?.dailyScoreTarget ?? 150,
+                  isOffDay,
+                  isLocalFocusActive,
+                  state?.social?.myProfile?.lastActiveAt,
+                  state?.social?.myProfile?.focusEndsAt,
+                  nowMs
+                )
           }
           size={48}
           spinTrigger={spinTrigger}
@@ -1037,6 +1101,8 @@ export const PopoverApp: React.FC = () => {
                   onEdit={handleEditTarget}
                   onSetSharedStatus={handleSetSharedStatus}
                   onDeleteShared={handleRequestDeleteShared}
+                  onContextMenuTask={handleContextMenuTask}
+                  onContextMenuShared={handleContextMenuShared}
                 />
               </div>
 
@@ -1064,6 +1130,8 @@ export const PopoverApp: React.FC = () => {
                   onEdit={handleEditTarget}
                   onSetSharedStatus={handleSetSharedStatus}
                   onDeleteShared={handleRequestDeleteShared}
+                  onContextMenuTask={handleContextMenuTask}
+                  onContextMenuShared={handleContextMenuShared}
                 />
               </div>
 
@@ -1126,6 +1194,7 @@ export const PopoverApp: React.FC = () => {
                   outgoingRequests={friendsSplit.outgoing}
                   currentDateKey={today}
                   currentHour={currentHour}
+                  nowMs={nowMs}
                   syncBusy={syncBusy}
                   friendCodeInput={friendCodeInput}
                   onChangeFriendCode={setFriendCodeInput}
@@ -1363,6 +1432,167 @@ export const PopoverApp: React.FC = () => {
                     </button>
                   </div>
                 </>
+              ) : recoveryPromptOpen ? (
+                recoveryPendingEmail ? (
+                  <>
+                    <div style={{ fontSize: 11.5, color: "var(--on-surface)" }}>
+                      {recoveryPendingEmail} adresine gelen 6 haneli kodu ve yeni şifreni gir.
+                    </div>
+                    <input
+                      className="field"
+                      placeholder="6 haneli kurtarma kodu"
+                      value={recoveryCodeInput}
+                      onChange={(e) => setRecoveryCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    />
+                    <div style={{ position: "relative" }}>
+                      <input
+                        className="field"
+                        style={{ paddingRight: 34 }}
+                        type={showRecoveryPass ? "text" : "password"}
+                        placeholder="Yeni şifre (en az 6 karakter)"
+                        value={recoveryNewPassInput}
+                        onChange={(e) => setRecoveryNewPassInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRecoveryPass((v) => !v)}
+                        style={{
+                          position: "absolute",
+                          right: 6,
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          background: "none",
+                          border: "none",
+                          color: "var(--on-muted)",
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                        title={showRecoveryPass ? "Şifreyi gizle" : "Şifreyi göster"}
+                      >
+                        {showRecoveryPass ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+                      </button>
+                    </div>
+                    <button
+                      className="tactile-btn amber"
+                      disabled={syncBusy || recoveryCodeInput.length !== 6 || recoveryNewPassInput.length < 6}
+                      onClick={async () => {
+                        setSyncBusy(true);
+                        try {
+                          const msg = await invoke<string>("auth_confirm_password_reset", {
+                            email: recoveryPendingEmail,
+                            token: recoveryCodeInput,
+                            newPassword: recoveryNewPassInput,
+                          });
+                          setRecoveryPromptOpen(false);
+                          setRecoveryPendingEmail(null);
+                          setRecoveryCodeInput("");
+                          setRecoveryNewPassInput("");
+                          setRecoveryCountdownSec(0);
+                          setSbPassInput("");
+                          showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                        } catch (err) {
+                          showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                        } finally {
+                          setSyncBusy(false);
+                        }
+                      }}
+                    >
+                      {syncBusy ? "Güncelleniyor..." : "Şifreyi Güncelle ve Giriş Yap"}
+                    </button>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="tactile-btn"
+                        style={{ flex: 1, fontSize: 11.5 }}
+                        disabled={syncBusy || recoveryCountdownSec > 0}
+                        onClick={async () => {
+                          setSyncBusy(true);
+                          try {
+                            const msg = await invoke<string>("auth_send_password_reset", {
+                              email: recoveryPendingEmail,
+                            });
+                            setRecoveryCountdownSec(60);
+                            showIsland(msg, "CALM", "var(--card-border)", 3000);
+                          } catch (err) {
+                            showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                          } finally {
+                            setSyncBusy(false);
+                          }
+                        }}
+                      >
+                        {recoveryCountdownSec > 0
+                          ? `Tekrar Gönder (${recoveryCountdownSec} sn)`
+                          : "Kodu Tekrar Gönder"}
+                      </button>
+                      <button
+                        className="tactile-btn"
+                        style={{ fontSize: 11.5 }}
+                        disabled={syncBusy}
+                        onClick={() => {
+                          setRecoveryPendingEmail(null);
+                          setRecoveryCodeInput("");
+                          setRecoveryNewPassInput("");
+                          setRecoveryCountdownSec(0);
+                        }}
+                      >
+                        Geri
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 11.5, color: "var(--on-surface)" }}>
+                      Şifre sıfırlama için hesabının e-posta adresini gir. E-postana 6 haneli kod gelecek.
+                    </div>
+                    <input
+                      className="field"
+                      placeholder="E-posta"
+                      value={sbEmailInput}
+                      onChange={(e) => setSbEmailInput(e.target.value)}
+                    />
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="tactile-btn"
+                        style={{ fontSize: 11.5 }}
+                        disabled={syncBusy}
+                        onClick={() => {
+                          setRecoveryPromptOpen(false);
+                          setRecoveryPendingEmail(null);
+                          setRecoveryCodeInput("");
+                          setRecoveryNewPassInput("");
+                          setRecoveryCountdownSec(0);
+                        }}
+                      >
+                        Geri
+                      </button>
+                      <button
+                        className="tactile-btn amber"
+                        style={{ flex: 1 }}
+                        disabled={syncBusy || !sbEmailInput.trim()}
+                        onClick={async () => {
+                          setSyncBusy(true);
+                          try {
+                            const msg = await invoke<string>("auth_send_password_reset", {
+                              email: sbEmailInput,
+                            });
+                            setRecoveryPendingEmail(sbEmailInput.trim());
+                            setRecoveryCodeInput("");
+                            setRecoveryNewPassInput("");
+                            setRecoveryCountdownSec(60);
+                            showIsland(msg, "CALM", "var(--amber-edge)", 3500);
+                          } catch (err) {
+                            showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                          } finally {
+                            setSyncBusy(false);
+                          }
+                        }}
+                      >
+                        {syncBusy ? "Gönderiliyor..." : "Kurtarma Kodu Gönder"}
+                      </button>
+                    </div>
+                  </>
+                )
               ) : (
                 <>
                   <div style={{ display: "flex", gap: 6 }}>
@@ -1429,27 +1659,52 @@ export const PopoverApp: React.FC = () => {
                   </div>
 
                   {authTab === "SIGN_IN" ? (
-                    <button
-                      className="tactile-btn amber"
-                      disabled={syncBusy || !sbEmailInput.trim() || !sbPassInput}
-                      onClick={async () => {
-                        setSyncBusy(true);
-                        try {
-                          const msg = await invoke<string>("auth_sign_in", {
-                            email: sbEmailInput,
-                            password: sbPassInput,
-                          });
-                          setSbPassInput("");
-                          showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
-                        } catch (err) {
-                          showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
-                        } finally {
-                          setSyncBusy(false);
-                        }
-                      }}
-                    >
-                      {syncBusy ? "Giriş yapılıyor..." : "Giriş Yap"}
-                    </button>
+                    <>
+                      <button
+                        className="tactile-btn amber"
+                        disabled={syncBusy || !sbEmailInput.trim() || !sbPassInput}
+                        onClick={async () => {
+                          setSyncBusy(true);
+                          try {
+                            const msg = await invoke<string>("auth_sign_in", {
+                              email: sbEmailInput,
+                              password: sbPassInput,
+                            });
+                            setSbPassInput("");
+                            showIsland(msg, "PROUD", "var(--routines-edge)", 3500);
+                          } catch (err) {
+                            showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 4000);
+                          } finally {
+                            setSyncBusy(false);
+                          }
+                        }}
+                      >
+                        {syncBusy ? "Giriş yapılıyor..." : "Giriş Yap"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={() => {
+                          setRecoveryPromptOpen(true);
+                          setRecoveryPendingEmail(null);
+                          setRecoveryCodeInput("");
+                          setRecoveryNewPassInput("");
+                          setRecoveryCountdownSec(0);
+                        }}
+                        style={{
+                          alignSelf: "center",
+                          background: "none",
+                          border: "none",
+                          color: "var(--on-muted)",
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          padding: "2px 6px",
+                        }}
+                      >
+                        Şifremi Unuttum
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
@@ -2051,18 +2306,107 @@ export const PopoverApp: React.FC = () => {
         </div>
       )}
 
-      {/* TASK EDITOR MODAL */}
-      {editorTask && state && (
+      {/* RIGHT-CLICK CONTEXT MENU */}
+      {contextMenu && (
+        <div
+          onClick={() => setContextMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setContextMenu(null);
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 45,
+          }}
+        >
+          <div
+            className="tactile-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: Math.max(8, Math.min(contextMenu.x, (typeof window !== "undefined" ? window.innerWidth : 380) - 146)),
+              top: Math.max(8, Math.min(contextMenu.y, (typeof window !== "undefined" ? window.innerHeight : 640) - 96)),
+              width: 138,
+              padding: 5,
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              zIndex: 46,
+            }}
+          >
+            <button
+              type="button"
+              className="tactile-btn"
+              style={{ justifyContent: "flex-start", padding: "6px 10px", fontSize: 12 }}
+              onClick={() => {
+                if (contextMenu.kind === "personal") {
+                  setEditorShared(null);
+                  setEditorTask(contextMenu.task);
+                } else {
+                  setEditorTask(null);
+                  setEditorShared(contextMenu.shared);
+                }
+                setContextMenu(null);
+              }}
+            >
+              Düzenle
+            </button>
+            <button
+              type="button"
+              className="tactile-btn friends"
+              style={{ justifyContent: "flex-start", padding: "6px 10px", fontSize: 12 }}
+              onClick={() => {
+                if (contextMenu.kind === "personal") {
+                  const id = contextMenu.task.id;
+                  setContextMenu(null);
+                  invoke<DesktopLocalState>("archive_task", { taskId: id })
+                    .then((s) => {
+                      setState(s);
+                      showIsland("Görev arşivlendi.", "CALM", "var(--card-border)", 2200);
+                    })
+                    .catch((err) => showIsland(String(err), "EMPATHETIC", "var(--amber-edge)", 3500));
+                } else {
+                  setDeleteSharedTarget(contextMenu.shared);
+                  setContextMenu(null);
+                }
+              }}
+            >
+              Sil
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TASK / SHARED EDITOR MODAL */}
+      {(editorTask || editorShared) && state && (
         <TaskEditorModal
-          editingTask={editorTask === "NEW" ? null : editorTask}
+          key={
+            editorShared
+              ? `shared-${editorShared.item.id}`
+              : editorTask === "NEW"
+              ? "new"
+              : `task-${editorTask?.id}`
+          }
+          editingTask={editorTask && editorTask !== "NEW" ? editorTask : null}
+          editingShared={editorShared}
           defaultType={activeTabIdx === 1 ? "DAILY_ROUTINE" : "ONE_TIME"}
           state={state}
           isSignedIn={isSupabaseAuthed}
           acceptedFriends={friendsSplit.accepted}
-          onClose={() => setEditorTask(null)}
+          onClose={() => {
+            setEditorTask(null);
+            setEditorShared(null);
+          }}
+          onRequestDeleteShared={(shared) => {
+            setEditorShared(null);
+            setDeleteSharedTarget(shared);
+          }}
+          onError={(msg) => showIsland(msg, "EMPATHETIC", "var(--amber-edge)", 3500)}
           onSaved={(s) => {
             setState(s);
             setEditorTask(null);
+            setEditorShared(null);
           }}
         />
       )}
@@ -2491,6 +2835,8 @@ const TaskListSection: React.FC<{
   onEdit: (t: TaskDto) => void;
   onSetSharedStatus: (s: ResolvedSharedItem, status: "done" | "skipped" | null) => void;
   onDeleteShared: (s: ResolvedSharedItem) => void;
+  onContextMenuTask: (e: React.MouseEvent, t: TaskDto) => void;
+  onContextMenuShared: (e: React.MouseEvent, s: ResolvedSharedItem) => void;
 }> = React.memo(({
   isOffDay,
   today,
@@ -2508,6 +2854,8 @@ const TaskListSection: React.FC<{
   onEdit,
   onSetSharedStatus,
   onDeleteShared,
+  onContextMenuTask,
+  onContextMenuShared,
 }) => {
   const pendingShared = sharedItems.filter((s) => !s.myHandled);
   const handledShared = sharedItems.filter(
@@ -2543,6 +2891,7 @@ const TaskListSection: React.FC<{
     {weeklyFocusTask && (
       <div
         className="tactile-card"
+        onContextMenu={(e) => onContextMenuTask(e, weeklyFocusTask)}
         style={{
           borderColor: "var(--amber-edge)",
           boxShadow: "0 3.5px 0 var(--amber-edge)",
@@ -2582,11 +2931,15 @@ const TaskListSection: React.FC<{
     )}
 
     {pendingShared.map((shared) => (
-      <div key={`shared-${shared.item.id}`} className="tactile-card">
+      <div
+        key={`shared-${shared.item.id}`}
+        className="tactile-card"
+        onContextMenu={(e) => onContextMenuShared(e, shared)}
+      >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <span
             onClick={() => onDeleteShared(shared)}
-            title="Ortak öğeyi kaldırmak için tıkla"
+            title="Sağ tık: düzenle / sil"
             style={{ fontWeight: 700, fontSize: 13.5, flex: 1, cursor: "pointer" }}
           >
             {shared.item.title}
@@ -2641,7 +2994,7 @@ const TaskListSection: React.FC<{
       </div>
     ) : (
       pendingTasks.map((task) => (
-        <div key={task.id} className="tactile-card">
+        <div key={task.id} className="tactile-card" onContextMenu={(e) => onContextMenuTask(e, task)}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
             <div style={{ flex: 1, cursor: "pointer" }} onClick={() => onEdit(task)}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -2713,7 +3066,8 @@ const TaskListSection: React.FC<{
           <div
             key={`hs-${shared.item.id}`}
             onClick={() => onSetSharedStatus(shared, null)}
-            title="Geri almak için tıkla"
+            onContextMenu={(e) => onContextMenuShared(e, shared)}
+            title="Tıkla: geri al • Sağ tık: düzenle / sil"
             style={{
               padding: "8px 10px",
               borderRadius: 10,
@@ -2740,6 +3094,7 @@ const TaskListSection: React.FC<{
           return (
             <div
               key={`h-${task.id}`}
+              onContextMenu={(e) => onContextMenuTask(e, task)}
               style={{
                 padding: "8px 10px",
                 borderRadius: 10,
@@ -2770,6 +3125,7 @@ const FriendsPanel: React.FC<{
   outgoingRequests: ResolvedFriend[];
   currentDateKey: string;
   currentHour: number;
+  nowMs: number;
   syncBusy: boolean;
   friendCodeInput: string;
   onChangeFriendCode: (val: string) => void;
@@ -2787,6 +3143,7 @@ const FriendsPanel: React.FC<{
   outgoingRequests,
   currentDateKey,
   currentHour,
+  nowMs,
   syncBusy,
   friendCodeInput,
   onChangeFriendCode,
@@ -2975,7 +3332,17 @@ const FriendsPanel: React.FC<{
       ) : (
         acceptedFriends.map((fr) => {
           const stats = effectiveProfileStatsForDate(fr.profile, currentDateKey);
-          const friendMood = resolveKokinaMood(currentHour, stats.dailyPoints, stats.dailyTarget, stats.isOffDay);
+          const isFriendFocusing = !stats.isOffDay && isFocusActiveAt(fr.profile?.focusEndsAt, nowMs);
+          const friendMood = resolveKokinaMood(
+            currentHour,
+            stats.dailyPoints,
+            stats.dailyTarget,
+            stats.isOffDay,
+            isFriendFocusing,
+            fr.profile?.lastActiveAt,
+            fr.profile?.focusEndsAt,
+            nowMs
+          );
           const rawFraction = stats.dailyPoints / Math.max(1, stats.dailyTarget);
           const barPct = Math.max(0, Math.min(1, rawFraction));
           const pctLabel = Math.round(rawFraction * 100);
@@ -2985,14 +3352,42 @@ const FriendsPanel: React.FC<{
             <div
               key={fr.friendshipId}
               className="tactile-card"
-              style={{ display: "flex", alignItems: "center", gap: 10 }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                ...(isFriendFocusing
+                  ? {
+                      borderColor: "var(--amber-edge)",
+                      boxShadow: "0 3.5px 0 var(--amber-edge)",
+                    }
+                  : {}),
+              }}
             >
               <KokinaMascot mood={friendMood} size={44} paused={paused} />
               <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span style={{ fontSize: 13, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {fr.displayName}
-                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {fr.displayName}
+                    </span>
+                    {isFriendFocusing && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 800,
+                          padding: "1px 6px",
+                          borderRadius: 6,
+                          background: "var(--amber-fill)",
+                          color: "var(--on-amber)",
+                          border: "1.5px solid var(--amber-edge)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Odakta
+                      </span>
+                    )}
+                  </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     {!stats.isOffDay && (
                       <span
@@ -3089,15 +3484,37 @@ const FriendsPanel: React.FC<{
 
 const TaskEditorModal: React.FC<{
   editingTask: TaskDto | null;
+  editingShared?: ResolvedSharedItem | null;
   defaultType: TaskType;
   state: DesktopLocalState;
   isSignedIn: boolean;
   acceptedFriends: ResolvedFriend[];
   onClose: () => void;
+  onRequestDeleteShared?: (shared: ResolvedSharedItem) => void;
+  onError?: (msg: string) => void;
   onSaved: (s: DesktopLocalState) => void;
-}> = ({ editingTask, defaultType, state, isSignedIn, acceptedFriends, onClose, onSaved }) => {
-  const [title, setTitle] = useState(editingTask?.title ?? "");
-  const [taskType, setTaskType] = useState<TaskType>(editingTask?.type ?? defaultType);
+}> = ({
+  editingTask,
+  editingShared = null,
+  defaultType,
+  state,
+  isSignedIn,
+  acceptedFriends,
+  onClose,
+  onRequestDeleteShared,
+  onError,
+  onSaved,
+}) => {
+  const isSharedEdit = Boolean(editingShared);
+  const [title, setTitle] = useState(editingShared?.item.title ?? editingTask?.title ?? "");
+  const [taskType, setTaskType] = useState<TaskType>(
+    editingShared
+      ? editingShared.item.itemType === "routine"
+        ? "DAILY_ROUTINE"
+        : "ONE_TIME"
+      : editingTask?.type ?? defaultType
+  );
+  const [saving, setSaving] = useState(false);
   const [selectedFriend, setSelectedFriend] = useState<ResolvedFriend | null>(null);
   const [resistance, setResistance] = useState(editingTask?.resistanceScore ?? 5);
   const [firstStep, setFirstStep] = useState(editingTask?.smallestFirstStep ?? "");
@@ -3142,7 +3559,11 @@ const TaskEditorModal: React.FC<{
         }}
       >
         <div style={{ fontWeight: 800, fontSize: 14 }}>
-          {editingTask ? "Görevi Düzenle" : "Yeni Görev / Rutin"}
+          {isSharedEdit
+            ? `Ortak Öğeyi Düzenle (${editingShared?.partnerDisplayName ?? ""})`
+            : editingTask
+            ? "Görevi Düzenle"
+            : "Yeni Görev / Rutin"}
         </div>
 
         <input className="field" placeholder="Görev başlığı" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -3156,7 +3577,7 @@ const TaskEditorModal: React.FC<{
           </button>
         </div>
 
-        {!editingTask && isSignedIn && (
+        {!editingTask && !isSharedEdit && isSignedIn && (
           <div>
             <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginBottom: 4 }}>Paylaşım</div>
             <div style={{ display: "flex", gap: 5, overflowX: "auto", paddingBottom: 2 }}>
@@ -3181,8 +3602,10 @@ const TaskEditorModal: React.FC<{
           </div>
         )}
 
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginBottom: 4 }}>Başlangıç direnci: {resistance}/10</div>
+        {!isSharedEdit && (
+          <>
+            <div>
+              <div style={{ fontSize: 11.5, color: "var(--on-muted)", marginBottom: 4 }}>Başlangıç direnci: {resistance}/10</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 4 }}>
             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
               <button key={n} className={`tactile-btn ${resistance === n ? "amber" : ""}`} style={{ padding: "5px 0" }} onClick={() => setResistance(n)}>
@@ -3258,11 +3681,23 @@ const TaskEditorModal: React.FC<{
             </div>
           </>
         )}
+        </>
+        )}
 
         <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+          {isSharedEdit && editingShared && onRequestDeleteShared && (
+            <button
+              className="tactile-btn friends"
+              disabled={saving}
+              onClick={() => onRequestDeleteShared(editingShared)}
+            >
+              Sil
+            </button>
+          )}
           {editingTask && (
             <button
               className="tactile-btn"
+              disabled={saving}
               onClick={async () => {
                 const s = await invoke<DesktopLocalState>("archive_task", { taskId: editingTask.id });
                 onSaved(s);
@@ -3271,47 +3706,63 @@ const TaskEditorModal: React.FC<{
               Arşivle
             </button>
           )}
-          <button className="tactile-btn" style={{ flex: 1 }} onClick={onClose}>
+          <button className="tactile-btn" style={{ flex: 1 }} disabled={saving} onClick={onClose}>
             Vazgeç
           </button>
           <button
             className="tactile-btn amber"
             style={{ flex: 1 }}
-            disabled={!title.trim()}
+            disabled={saving || !title.trim()}
             onClick={async () => {
-              if (!editingTask && selectedFriend) {
-                const s = await invoke<DesktopLocalState>("create_shared_item", {
-                  title,
-                  itemType: taskType === "DAILY_ROUTINE" ? "routine" : "task",
-                  partnerId: selectedFriend.partnerId,
-                  friendshipId: selectedFriend.friendshipId,
+              setSaving(true);
+              try {
+                if (editingShared) {
+                  const s = await invoke<DesktopLocalState>("update_shared_item", {
+                    itemId: editingShared.item.id,
+                    title,
+                    itemType: taskType === "DAILY_ROUTINE" ? "routine" : "task",
+                  });
+                  onSaved(s);
+                  return;
+                }
+                if (!editingTask && selectedFriend) {
+                  const s = await invoke<DesktopLocalState>("create_shared_item", {
+                    title,
+                    itemType: taskType === "DAILY_ROUTINE" ? "routine" : "task",
+                    partnerId: selectedFriend.partnerId,
+                    friendshipId: selectedFriend.friendshipId,
+                  });
+                  onSaved(s);
+                  return;
+                }
+                const [hh, mm] = remTime.split(":").map((v) => Number(v) || 0);
+                const s = await invoke<DesktopLocalState>("save_task", {
+                  input: {
+                    editingTaskId: editingTask?.id ?? null,
+                    title,
+                    taskType,
+                    resistanceScore: resistance,
+                    smallestFirstStep: firstStep || null,
+                    isOffDayTask,
+                    isWeeklyFocus,
+                    trackingMode,
+                    reminderConfig: {
+                      enabled: remEnabled,
+                      hour: hh,
+                      minute: mm,
+                      followUpOffsetHours: followUpHours,
+                    },
+                  },
                 });
                 onSaved(s);
-                return;
+              } catch (err) {
+                onError?.(String(err));
+              } finally {
+                setSaving(false);
               }
-              const [hh, mm] = remTime.split(":").map((v) => Number(v) || 0);
-              const s = await invoke<DesktopLocalState>("save_task", {
-                input: {
-                  editingTaskId: editingTask?.id ?? null,
-                  title,
-                  taskType,
-                  resistanceScore: resistance,
-                  smallestFirstStep: firstStep || null,
-                  isOffDayTask,
-                  isWeeklyFocus,
-                  trackingMode,
-                  reminderConfig: {
-                    enabled: remEnabled,
-                    hour: hh,
-                    minute: mm,
-                    followUpOffsetHours: followUpHours,
-                  },
-                },
-              });
-              onSaved(s);
             }}
           >
-            Kaydet
+            {saving ? "Kaydediliyor..." : "Kaydet"}
           </button>
         </div>
       </div>

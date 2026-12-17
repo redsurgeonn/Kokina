@@ -14,6 +14,87 @@ pub fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+pub const NIGHT_SLEEP_INACTIVITY_MS: i64 = 2 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KokinaMood {
+    Calm,
+    Proud,
+    Focused,
+    Sleepy,
+    Sleeping,
+    NightTired,
+    MorningFresh,
+}
+
+pub fn parse_iso_timestamp_millis(raw: Option<&str>) -> Option<i64> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+pub fn is_focus_active_at(focus_ends_at: Option<&str>, now_ms: i64) -> bool {
+    parse_iso_timestamp_millis(focus_ends_at)
+        .map(|ends_ms| ends_ms > now_ms)
+        .unwrap_or(false)
+}
+
+pub fn is_inactive_for_at_least(
+    last_active_at: Option<&str>,
+    now_ms: i64,
+    threshold_ms: i64,
+) -> bool {
+    let Some(last_ms) = parse_iso_timestamp_millis(last_active_at) else {
+        return false;
+    };
+    now_ms.saturating_sub(last_ms) >= threshold_ms
+}
+
+pub fn resolve_kokina_mood(
+    hour_of_day: u32,
+    daily_points: i32,
+    daily_target: i32,
+    is_off_day: bool,
+    is_focus_active: bool,
+    last_active_at: Option<&str>,
+    focus_ends_at: Option<&str>,
+    now_ms: i64,
+) -> KokinaMood {
+    if is_off_day {
+        return KokinaMood::Sleepy;
+    }
+    if is_focus_active || is_focus_active_at(focus_ends_at, now_ms) {
+        return KokinaMood::Focused;
+    }
+    let hour = hour_of_day.rem_euclid(24);
+    if hour >= 23 || hour <= 4 {
+        if is_inactive_for_at_least(last_active_at, now_ms, NIGHT_SLEEP_INACTIVITY_MS) {
+            return KokinaMood::Sleeping;
+        }
+        return KokinaMood::NightTired;
+    }
+    let pct = if daily_target > 0 {
+        (daily_points.max(0) * 100) / daily_target
+    } else {
+        0
+    };
+    if pct >= 80 {
+        return KokinaMood::Proud;
+    }
+    if pct >= 30 {
+        return KokinaMood::Focused;
+    }
+    if (5..=11).contains(&hour) {
+        KokinaMood::MorningFresh
+    } else {
+        KokinaMood::Calm
+    }
+}
+
 pub fn task_meta_key(task_id: i64) -> String {
     format!("task:{task_id}")
 }
@@ -785,6 +866,29 @@ pub fn daily_score_for_shared_completions(
     score
 }
 
+pub fn update_local_shared_item(
+    social: &mut SocialCacheState,
+    item_id: &str,
+    title: &str,
+    item_type: Option<&str>,
+) -> bool {
+    let trimmed_title = title.trim();
+    if trimmed_title.is_empty() {
+        return false;
+    }
+    let Some(item) = social.shared_items.iter_mut().find(|i| i.id == item_id) else {
+        return false;
+    };
+    item.title = trimmed_title.to_string();
+    if let Some(raw_type) = item_type {
+        let normalized = raw_type.trim().to_ascii_lowercase();
+        if normalized == "task" || normalized == "routine" {
+            item.item_type = normalized;
+        }
+    }
+    true
+}
+
 pub fn compute_today_total_score(state: &DesktopLocalState, local_today: &str) -> i32 {
     let tasks_by_id: HashMap<i64, &TaskDto> = state.payload.tasks.iter().map(|t| (t.id, t)).collect();
     let personal_score: i32 = state
@@ -1204,6 +1308,8 @@ mod tests {
             is_off_day: true,
             stats_date: "2026-12-13".to_string(),
             updated_at: String::new(),
+            last_active_at: None,
+            focus_ends_at: None,
             mascot_config: serde_json::json!({ "hat": "beanie" }),
         };
         let stale = effective_profile_stats_for_date(Some(&profile), "2026-12-14");
@@ -1217,5 +1323,120 @@ mod tests {
         assert_eq!(current.daily_target, 200);
         assert!(current.is_off_day);
         assert!(current.is_current_day);
+    }
+
+    #[test]
+    fn update_local_shared_item_updates_title_and_type_in_place() {
+        let mut social = SocialCacheState {
+            shared_items: vec![SharedItemRecord {
+                id: "item-1".to_string(),
+                owner_id: "u1".to_string(),
+                partner_id: "u2".to_string(),
+                friendship_id: "f1".to_string(),
+                title: "Eski gorev".to_string(),
+                item_type: "task".to_string(),
+                is_archived: false,
+                created_at: "2026-12-17T08:00:00Z".to_string(),
+            }],
+            ..Default::default()
+        };
+
+        assert!(update_local_shared_item(
+            &mut social,
+            "item-1",
+            "  Yeni ortak rutin  ",
+            Some("ROUTINE"),
+        ));
+        assert_eq!(social.shared_items[0].title, "Yeni ortak rutin");
+        assert_eq!(social.shared_items[0].item_type, "routine");
+        assert!(!update_local_shared_item(
+            &mut social,
+            "missing",
+            "x",
+            None
+        ));
+    }
+
+    #[test]
+    fn resolve_kokina_mood_prioritizes_focus_and_night_inactivity() {
+        let now_ms = parse_iso_timestamp_millis(Some("2026-12-17T23:30:00Z")).unwrap();
+
+        // Off-day overrides active focus and night hours.
+        assert_eq!(
+            resolve_kokina_mood(
+                23,
+                100,
+                100,
+                true,
+                true,
+                Some("2026-12-17T20:00:00Z"),
+                Some("2026-12-17T23:55:00Z"),
+                now_ms
+            ),
+            KokinaMood::Sleepy
+        );
+
+        // Active focus wins over late night hours.
+        assert_eq!(
+            resolve_kokina_mood(
+                23,
+                10,
+                100,
+                false,
+                false,
+                Some("2026-12-17T20:00:00Z"),
+                Some("2026-12-17T23:50:00Z"),
+                now_ms
+            ),
+            KokinaMood::Focused
+        );
+
+        // At 23:00-04:59 with >= 2h inactivity -> Sleeping.
+        assert_eq!(
+            resolve_kokina_mood(
+                23,
+                100,
+                100,
+                false,
+                false,
+                Some("2026-12-17T21:30:00Z"),
+                None,
+                now_ms
+            ),
+            KokinaMood::Sleeping
+        );
+
+        // At 23:00-04:59 with recent activity (< 2h) -> NightTired.
+        assert_eq!(
+            resolve_kokina_mood(
+                23,
+                100,
+                100,
+                false,
+                false,
+                Some("2026-12-17T22:15:00Z"),
+                None,
+                now_ms
+            ),
+            KokinaMood::NightTired
+        );
+
+        // Daytime thresholds.
+        assert_eq!(
+            resolve_kokina_mood(14, 80, 100, false, false, None, None, now_ms),
+            KokinaMood::Proud
+        );
+        assert_eq!(
+            resolve_kokina_mood(14, 30, 100, false, false, None, None, now_ms),
+            KokinaMood::Focused
+        );
+        assert_eq!(
+            resolve_kokina_mood(8, 10, 100, false, false, None, None, now_ms),
+            KokinaMood::MorningFresh
+        );
+        assert_eq!(
+            resolve_kokina_mood(14, 10, 100, false, false, None, None, now_ms),
+            KokinaMood::Calm
+        );
     }
 }

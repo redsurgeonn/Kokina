@@ -1,10 +1,14 @@
 use crate::domain::now_millis;
 use crate::models::UpdateCacheState;
-use reqwest::header::{LOCATION, USER_AGENT};
+use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
+use reqwest::StatusCode;
+use serde_json::Value;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 pub const LATEST_RELEASE_URL: &str = "https://github.com/redsurgeonn/Kokina/releases/latest";
+pub const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/redsurgeonn/Kokina/releases?per_page=10";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UPDATER_USER_AGENT: &str = concat!("Kokina-Desktop/", env!("CARGO_PKG_VERSION"));
 const GITHUB_HOST: &str = "https://github.com";
@@ -16,7 +20,6 @@ static UPDATE_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 fn shared_update_client() -> &'static reqwest::Client {
     UPDATE_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
             .user_agent(UPDATER_USER_AGENT)
             .build()
@@ -116,6 +119,75 @@ pub struct UpdateCheckOutcome {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDesktopRelease {
+    pub tag_name: String,
+    pub release_url: String,
+    pub exe_asset_name: String,
+}
+
+pub fn select_latest_windows_release(json_body: &str) -> Result<Option<ResolvedDesktopRelease>, String> {
+    let releases: Vec<Value> = serde_json::from_str(json_body)
+        .map_err(|e| format!("Sürüm listesi ayrıştırılamadı: {e}"))?;
+
+    let mut best: Option<ResolvedDesktopRelease> = None;
+    for release in releases {
+        let Some(obj) = release.as_object() else {
+            continue;
+        };
+        if obj.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        if obj.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let tag_name = obj
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        if tag_name.is_empty() {
+            continue;
+        }
+        let Some(assets) = obj.get("assets").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let exe_asset = assets.iter().find_map(|asset| {
+            let name = asset.get("name").and_then(|v| v.as_str()).map(str::trim)?;
+            if name.to_ascii_lowercase().ends_with(".exe") {
+                Some(name.to_string())
+            } else {
+                None
+            }
+        });
+        let Some(exe_asset_name) = exe_asset else {
+            continue;
+        };
+
+        let release_url = obj
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("{GITHUB_HOST}/redsurgeonn/Kokina{RELEASES_TAG_SEGMENT}{tag_name}"));
+
+        let candidate = ResolvedDesktopRelease {
+            tag_name: tag_name.to_string(),
+            release_url,
+            exe_asset_name,
+        };
+        let replace = match &best {
+            None => true,
+            Some(current) => compare_versions(&candidate.tag_name, &current.tag_name) == Ordering::Greater,
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    Ok(best)
+}
+
 pub async fn check_github_release(
     cache: &UpdateCacheState,
     force: bool,
@@ -135,51 +207,71 @@ pub async fn check_github_release(
     }
 
     let client = shared_update_client();
-    let mut resp = client
-        .head(LATEST_RELEASE_URL)
+    let mut req = client
+        .get(RELEASES_API_URL)
         .header(USER_AGENT, UPDATER_USER_AGENT)
+        .header(ACCEPT, "application/vnd.github+json");
+    if !force && !cache.release_etag.trim().is_empty() {
+        req = req.header(IF_NONE_MATCH, cache.release_etag.trim());
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("Çevrimdışı veya sunucuya erişilemedi: {e}"))?;
 
-    if !resp.status().is_redirection() {
-        resp = client
-            .get(LATEST_RELEASE_URL)
-            .header(USER_AGENT, UPDATER_USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| format!("Çevrimdışı veya sunucuya erişilemedi: {e}"))?;
+    if resp.status() == StatusCode::NOT_MODIFIED {
+        let newer = is_newer_version(&cache.latest_release_tag, CURRENT_APP_VERSION)
+            && !cache.latest_release_url.is_empty();
+        let mut updated_cache = cache.clone();
+        updated_cache.last_update_check_millis = now;
+        let msg = if newer {
+            format!("Yeni sürüm hazır: {}", cache.latest_release_tag)
+        } else {
+            format!("Kokina güncel (v{CURRENT_APP_VERSION}).")
+        };
+        return Ok(UpdateCheckOutcome {
+            updated_cache,
+            should_notify: false,
+            message: msg,
+        });
     }
 
-    if !resp.status().is_redirection() {
+    if !resp.status().is_success() {
         let status = resp.status();
-        eprintln!("[Kokina Updater] Expected 3xx redirect from {LATEST_RELEASE_URL}, got HTTP {status}");
+        eprintln!("[Kokina Updater] GitHub releases API failed: HTTP {status}");
         return Err(format!("Güncelleme kontrolü başarısız (HTTP {status})."));
     }
 
-    let location = resp
+    let next_etag = resp
         .headers()
-        .get(LOCATION)
+        .get(ETAG)
         .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Sürüm yanıtı okunamadı: {e}"))?;
 
-    let Some((tag, url)) = parse_release_from_location(location) else {
-        return Err("Güncelleme konumu ayrıştırılamadı.".to_string());
+    let selected = select_latest_windows_release(&body)?;
+    let (tag, url) = match selected {
+        Some(rel) => (rel.tag_name, rel.release_url),
+        None => (String::new(), String::new()),
     };
 
-    let newer = is_newer_version(&tag, CURRENT_APP_VERSION) && !url.is_empty();
+    let newer = !tag.is_empty() && is_newer_version(&tag, CURRENT_APP_VERSION) && !url.is_empty();
     let should_notify = newer && cache.last_notified_release_tag != tag;
 
     let updated_cache = UpdateCacheState {
         last_update_check_millis: now,
-        latest_release_tag: tag.clone(),
-        latest_release_url: url,
+        latest_release_tag: if newer { tag.clone() } else { String::new() },
+        latest_release_url: if newer { url } else { String::new() },
         last_notified_release_tag: if should_notify {
             tag.clone()
         } else {
             cache.last_notified_release_tag.clone()
         },
-        release_etag: String::new(),
+        release_etag: next_etag,
     };
 
     let message = if newer {
@@ -290,5 +382,66 @@ mod tests {
             parse_release_from_location("https://github.com/redsurgeonn/Kokina/releases/tag/v1.2/extra"),
             None
         );
+    }
+
+    #[test]
+    fn select_latest_windows_release_skips_android_only_and_draft_releases() {
+        let payload = r#"[
+          {
+            "tag_name": "v2.0.0",
+            "draft": true,
+            "prerelease": false,
+            "html_url": "https://github.com/redsurgeonn/Kokina/releases/tag/v2.0.0",
+            "assets": [{ "name": "Kokina-v2.0-windows-setup.exe" }]
+          },
+          {
+            "tag_name": "v1.9.1",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/redsurgeonn/Kokina/releases/tag/v1.9.1",
+            "assets": [{ "name": "app-release.apk" }]
+          },
+          {
+            "tag_name": "v1.9.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/redsurgeonn/Kokina/releases/tag/v1.9.0",
+            "assets": [
+              { "name": "app-release.apk" },
+              { "name": "Kokina-v1.9-windows-setup.EXE" }
+            ]
+          },
+          {
+            "tag_name": "v1.8.0",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/redsurgeonn/Kokina/releases/tag/v1.8.0",
+            "assets": [{ "name": "Kokina-v1.8-windows-setup.exe" }]
+          }
+        ]"#;
+
+        let selected = select_latest_windows_release(payload)
+            .expect("valid json")
+            .expect("matching windows release");
+        assert_eq!(selected.tag_name, "v1.9.0");
+        assert_eq!(
+            selected.release_url,
+            "https://github.com/redsurgeonn/Kokina/releases/tag/v1.9.0"
+        );
+        assert_eq!(selected.exe_asset_name, "Kokina-v1.9-windows-setup.EXE");
+    }
+
+    #[test]
+    fn select_latest_windows_release_returns_none_when_only_apk_exists() {
+        let payload = r#"[
+          {
+            "tag_name": "v1.8.2",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/redsurgeonn/Kokina/releases/tag/v1.8.2",
+            "assets": [{ "name": "app-release.apk" }]
+          }
+        ]"#;
+        assert_eq!(select_latest_windows_release(payload).unwrap(), None);
     }
 }

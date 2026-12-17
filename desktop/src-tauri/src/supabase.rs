@@ -229,6 +229,104 @@ impl SupabaseRestClient {
         parse_auth_session(&body, email.trim())
     }
 
+    pub async fn request_password_recovery(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        email: &str,
+    ) -> Result<(), String> {
+        let root = normalize_supabase_root_url(raw_url);
+        if root.is_empty() {
+            return Err("Supabase Project URL boş olamaz.".to_string());
+        }
+        let url = format!("{root}/auth/v1/recover");
+        let resp = self
+            .http
+            .post(&url)
+            .header("apikey", publishable_key.trim())
+            .header(CONTENT_TYPE, "application/json")
+            .json(&json!({
+                "email": email.trim(),
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Kurtarma kodu gönderilemedi: {e}"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(extract_error(
+                &body,
+                &format!("Kurtarma kodu gönderilemedi (HTTP {status})"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn verify_recovery_otp(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        email: &str,
+        token: &str,
+    ) -> Result<SupabaseAuthSession, String> {
+        let root = normalize_supabase_root_url(raw_url);
+        if root.is_empty() {
+            return Err("Supabase Project URL boş olamaz.".to_string());
+        }
+        let url = format!("{root}/auth/v1/verify");
+        let resp = self
+            .http
+            .post(&url)
+            .header("apikey", publishable_key.trim())
+            .header(CONTENT_TYPE, "application/json")
+            .json(&json!({
+                "email": email.trim(),
+                "token": token.trim(),
+                "type": "recovery"
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Bağlantı hatası: {e}"))?;
+
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(extract_error(&body, &format!("Kod doğrulanamadı (HTTP {status})")));
+        }
+        parse_auth_session(&body, email.trim())
+    }
+
+    pub async fn update_user_password(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        access_token: &str,
+        new_password: &str,
+    ) -> Result<(), String> {
+        let root = normalize_supabase_root_url(raw_url);
+        let url = format!("{root}/auth/v1/user");
+        let resp = self
+            .http
+            .put(&url)
+            .header("apikey", publishable_key.trim())
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .json(&json!({
+                "password": new_password
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Şifre güncellenemedi: {e}"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(extract_error(&body, &format!("Şifre güncellenemedi (HTTP {status})")));
+        }
+        Ok(())
+    }
+
     pub async fn refresh_session(
         &self,
         raw_url: &str,
@@ -338,7 +436,81 @@ impl SupabaseRestClient {
         is_off_day: bool,
         stats_date: &str,
         updated_at_iso: &str,
+        last_active_at_iso: Option<&str>,
     ) -> Result<(), String> {
+        let root = normalize_supabase_root_url(raw_url);
+        let url = format!("{root}/rest/v1/profiles?id=eq.{user_id}");
+        let mut base = serde_json::Map::new();
+        base.insert("daily_points".to_string(), json!(daily_points.max(0)));
+        base.insert("daily_target".to_string(), json!(daily_target.max(1)));
+        base.insert("is_off_day".to_string(), json!(is_off_day));
+        base.insert("stats_date".to_string(), json!(stats_date));
+        base.insert("updated_at".to_string(), json!(updated_at_iso));
+
+        let mut payloads = Vec::with_capacity(2);
+        if let Some(active_iso) = last_active_at_iso {
+            let mut with_active = base.clone();
+            with_active.insert("last_active_at".to_string(), json!(active_iso));
+            payloads.push(Value::Object(with_active));
+        }
+        payloads.push(Value::Object(base));
+
+        let mut last_err = "Profil istatistikleri güncellenemedi.".to_string();
+        for payload in payloads {
+            let resp = self
+                .http
+                .patch(&url)
+                .header("apikey", publishable_key.trim())
+                .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .header("Prefer", "return=minimal")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Profil istatistikleri güncellenemedi: {e}"))?;
+
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            let body = resp.text().await.unwrap_or_default();
+            last_err = extract_error(
+                &body,
+                &format!("Profil istatistikleri güncellenemedi (HTTP {status})"),
+            );
+            if !body.contains("PGRST204") && !body.contains("42703") {
+                return Err(last_err);
+            }
+        }
+        Err(last_err)
+    }
+
+    pub async fn update_own_profile_presence(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        access_token: &str,
+        user_id: &str,
+        last_active_at_iso: Option<&str>,
+        focus_ends_at_iso: Option<Option<&str>>,
+    ) -> Result<(), String> {
+        let mut patch = serde_json::Map::new();
+        if let Some(ts) = last_active_at_iso {
+            patch.insert("last_active_at".to_string(), json!(ts));
+        }
+        if let Some(opt_focus) = focus_ends_at_iso {
+            patch.insert(
+                "focus_ends_at".to_string(),
+                match opt_focus {
+                    Some(ts) => json!(ts),
+                    None => Value::Null,
+                },
+            );
+        }
+        if patch.is_empty() {
+            return Ok(());
+        }
+
         let root = normalize_supabase_root_url(raw_url);
         let url = format!("{root}/rest/v1/profiles?id=eq.{user_id}");
         let resp = self
@@ -348,24 +520,15 @@ impl SupabaseRestClient {
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .header(CONTENT_TYPE, "application/json")
             .header("Prefer", "return=minimal")
-            .json(&json!({
-                "daily_points": daily_points.max(0),
-                "daily_target": daily_target.max(1),
-                "is_off_day": is_off_day,
-                "stats_date": stats_date,
-                "updated_at": updated_at_iso,
-            }))
+            .json(&Value::Object(patch))
             .send()
             .await
-            .map_err(|e| format!("Profil istatistikleri güncellenemedi: {e}"))?;
+            .map_err(|e| format!("Durum güncellenemedi: {e}"))?;
 
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(extract_error(
-                &body,
-                &format!("Profil istatistikleri güncellenemedi (HTTP {status})"),
-            ));
+            return Err(extract_error(&body, &format!("Durum güncellenemedi (HTTP {status})")));
         }
         Ok(())
     }
@@ -626,6 +789,67 @@ impl SupabaseRestClient {
             }
             let body = resp.text().await.unwrap_or_default();
             last_err = extract_error(&body, &format!("Ortak görev oluşturulamadı (HTTP {status})"));
+            if !body.contains("PGRST204") && !body.contains("42703") {
+                return Err(last_err);
+            }
+        }
+        Err(last_err)
+    }
+
+    pub async fn update_shared_item(
+        &self,
+        raw_url: &str,
+        publishable_key: &str,
+        access_token: &str,
+        item_id: &str,
+        title: &str,
+        item_type: Option<&str>,
+    ) -> Result<(), String> {
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            return Err("Başlık boş olamaz.".to_string());
+        }
+        let normalized_type = item_type
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| t == "task" || t == "routine");
+
+        let mut payloads = Vec::new();
+        if let Some(ref ty) = normalized_type {
+            payloads.push(json!({
+                "title": trimmed_title,
+                "item_type": ty,
+            }));
+            payloads.push(json!({
+                "title": trimmed_title,
+                "type": ty,
+            }));
+        }
+        payloads.push(json!({
+            "title": trimmed_title,
+        }));
+
+        let root = normalize_supabase_root_url(raw_url);
+        let url = format!("{root}/rest/v1/shared_items?id=eq.{item_id}");
+        let mut last_err = "Ortak öğe güncellenemedi.".to_string();
+        for payload in payloads {
+            let resp = self
+                .http
+                .patch(&url)
+                .header("apikey", publishable_key.trim())
+                .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .header("Prefer", "return=minimal")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Ortak öğe güncellenemedi: {e}"))?;
+
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            let body = resp.text().await.unwrap_or_default();
+            last_err = extract_error(&body, &format!("Ortak öğe güncellenemedi (HTTP {status})"));
             if !body.contains("PGRST204") && !body.contains("42703") {
                 return Err(last_err);
             }
@@ -1002,6 +1226,20 @@ fn parse_profile_obj(obj: &Value) -> Option<UserProfile> {
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
+    let last_active_at = obj
+        .get("last_active_at")
+        .or_else(|| obj.get("lastActiveAt"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let focus_ends_at = obj
+        .get("focus_ends_at")
+        .or_else(|| obj.get("focusEndsAt"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mascot_config = match obj.get("mascot_config").or_else(|| obj.get("mascotConfig")) {
         Some(Value::String(raw)) => serde_json::from_str::<Value>(raw).unwrap_or(Value::Null),
         Some(v) if !v.is_null() => v.clone(),
@@ -1017,6 +1255,8 @@ fn parse_profile_obj(obj: &Value) -> Option<UserProfile> {
         is_off_day,
         stats_date,
         updated_at,
+        last_active_at,
+        focus_ends_at,
         mascot_config,
     })
 }
@@ -1234,5 +1474,42 @@ mod tests {
             to_realtime_ws_url("https://proj.supabase.co/rest/v1/", "sb_publishable_abc"),
             "wss://proj.supabase.co/realtime/v1/websocket?apikey=sb_publishable_abc&vsn=1.0.0"
         );
+    }
+
+    #[test]
+    fn parse_profiles_list_extracts_presence_fields() {
+        let body = r#"[
+          {
+            "id": "u1",
+            "display_name": "Ada",
+            "friend_code": "K12-M34",
+            "daily_points": 90,
+            "daily_target": 120,
+            "is_off_day": false,
+            "stats_date": "2026-12-17",
+            "updated_at": "2026-12-17T22:00:00Z",
+            "last_active_at": "2026-12-17T22:15:00Z",
+            "focus_ends_at": "2026-12-17T22:45:00Z"
+          },
+          {
+            "id": "u2",
+            "display_name": "Efe",
+            "friend_code": "K56-M78",
+            "last_active_at": "",
+            "focus_ends_at": null
+          }
+        ]"#;
+        let profiles = parse_profiles_list(body);
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(
+            profiles[0].last_active_at.as_deref(),
+            Some("2026-12-17T22:15:00Z")
+        );
+        assert_eq!(
+            profiles[0].focus_ends_at.as_deref(),
+            Some("2026-12-17T22:45:00Z")
+        );
+        assert_eq!(profiles[1].last_active_at, None);
+        assert_eq!(profiles[1].focus_ends_at, None);
     }
 }

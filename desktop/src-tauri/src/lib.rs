@@ -13,7 +13,8 @@ use crate::domain::{
     build_scientific_feedback, compute_today_total_score, eval_meta_key, evaluate_habit_graduation,
     execute_day_rollover, log_meta_key, merge_sync_payloads, now_millis, parse_shared_status,
     score_for_log, set_local_shared_status, shared_completion_date_for, should_ask_difficulty,
-    task_meta_key, today_date_key, SharedCompletionStatus, SHARED_STATUS_DONE, SHARED_STATUS_SKIPPED,
+    task_meta_key, today_date_key, update_local_shared_item, SharedCompletionStatus,
+    SHARED_STATUS_DONE, SHARED_STATUS_SKIPPED,
 };
 use crate::models::{
     ActionFeedbackResponse, ActiveFocusSession, AuthSignUpResponse, DesktopLocalState, FocusPhase,
@@ -57,6 +58,8 @@ pub struct AppRuntime {
     pub supabase_client: Arc<SupabaseRestClient>,
     pub push_notify: Arc<Notify>,
     pub profile_sync_notify: Arc<Notify>,
+    pub activity_sync_notify: Arc<Notify>,
+    pub last_activity_pushed_ms: Arc<Mutex<i64>>,
     pub realtime_wake: Arc<Notify>,
     pub last_synced_profile_sig: Arc<Mutex<Option<String>>>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
@@ -65,7 +68,66 @@ pub struct AppRuntime {
     pub is_quitting: Arc<AtomicBool>,
 }
 
+const ACTIVITY_PUSH_DEBOUNCE_MS: i64 = 30_000;
+
 impl AppRuntime {
+    fn touch_last_active(&self) {
+        let now_ms = now_millis();
+        let now_iso = Utc::now().to_rfc3339();
+        let is_auth = {
+            let mut s = self.state.lock().unwrap();
+            if !s.supabase_config.is_authenticated() {
+                false
+            } else {
+                let uid = s.supabase_config.user_id.clone();
+                if let Some(ref mut mp) = s.social.my_profile {
+                    mp.last_active_at = Some(now_iso.clone());
+                    let updated = mp.clone();
+                    s.social.profiles_by_id.insert(uid, updated);
+                }
+                true
+            }
+        };
+        if !is_auth {
+            return;
+        }
+        let should_push = self
+            .last_activity_pushed_ms
+            .lock()
+            .map(|last| *last == 0 || now_ms.saturating_sub(*last) >= ACTIVITY_PUSH_DEBOUNCE_MS)
+            .unwrap_or(false);
+        if should_push {
+            self.activity_sync_notify.notify_one();
+        }
+    }
+
+    fn sync_local_focus_ends_at_from_session(&self) -> Option<String> {
+        let now_ms = now_millis();
+        let mut s = self.state.lock().unwrap();
+        let focus_ends_at = s
+            .active_focus_session
+            .as_ref()
+            .filter(|sess| {
+                sess.phase == FocusPhase::Focus
+                    && !sess.is_paused
+                    && !sess.completed_triggered
+                    && sess.end_time_millis > now_ms
+            })
+            .and_then(|sess| {
+                chrono::DateTime::from_timestamp_millis(sess.end_time_millis)
+                    .map(|dt| dt.to_rfc3339())
+            });
+        let uid = s.supabase_config.user_id.clone();
+        if let Some(ref mut mp) = s.social.my_profile {
+            mp.focus_ends_at = focus_ends_at.clone();
+            let updated = mp.clone();
+            if !uid.is_empty() {
+                s.social.profiles_by_id.insert(uid, updated);
+            }
+        }
+        focus_ends_at
+    }
+
     fn save_to_disk(&self, snapshot: &DesktopLocalState) {
         if let Some(parent) = self.state_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -224,7 +286,9 @@ fn toggle_popover(app: &AppHandle, force_show: bool) {
             schedule_popover_idle_destroy(app);
         }
     } else if let Some(win) = ensure_popover_window(app) {
-        app.state::<AppRuntime>().popover_idle.lock().unwrap().on_shown();
+        let runtime = app.state::<AppRuntime>();
+        runtime.popover_idle.lock().unwrap().on_shown();
+        runtime.touch_last_active();
         win_widget::position_popover_near_tray(&win, 380, 640);
         let _ = win.show();
         let _ = win.set_focus();
@@ -661,6 +725,7 @@ fn save_task(
         s.payload.preferences.updated_at_millis = now;
     }
 
+    runtime.touch_last_active();
     Ok(runtime.persist_and_broadcast(&app, true))
 }
 
@@ -687,6 +752,7 @@ fn archive_task(
             .retain(|p| p.task_id != task_id);
         s.payload.preferences.updated_at_millis = now;
     }
+    runtime.touch_last_active();
     runtime.persist_and_broadcast(&app, true)
 }
 
@@ -797,6 +863,7 @@ fn complete_task(
         (Some(msg), just_graduated)
     };
 
+    runtime.touch_last_active();
     let state = runtime.persist_and_broadcast(&app, true);
     Ok(ActionFeedbackResponse {
         state,
@@ -868,6 +935,7 @@ fn quick_complete_graduated(
         Some(format!("Tamamlandı • +{earned}p"))
     };
 
+    runtime.touch_last_active();
     let state = runtime.persist_and_broadcast(&app, true);
     Ok(ActionFeedbackResponse {
         state,
@@ -988,6 +1056,7 @@ fn toggle_widget_task_internal(
         s.supabase_config.is_authenticated()
     };
 
+    runtime.touch_last_active();
     let state = runtime.persist_and_broadcast(app, !use_supabase);
     if use_supabase {
         let app_clone = app.clone();
@@ -1109,6 +1178,7 @@ fn submit_pending_evaluation(
         (Some(msg), just_graduated, s.supabase_config.is_authenticated())
     };
 
+    runtime.touch_last_active();
     let state = runtime.persist_and_broadcast(&app, !use_supabase);
     if use_supabase {
         let app_clone = app.clone();
@@ -1173,6 +1243,7 @@ fn skip_task(
             .pending_evaluations
             .retain(|p| !(p.task_id == task.id && (p.date_key.is_empty() || p.date_key == date_key)));
     }
+    runtime.touch_last_active();
     Ok(runtime.persist_and_broadcast(&app, true))
 }
 
@@ -1242,6 +1313,28 @@ fn update_focus_preferences(
     runtime.persist_and_broadcast(&app, true)
 }
 
+fn spawn_sync_focus_ends_at(app: &AppHandle, ends_at_iso: Option<String>) {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let rt = app_clone.state::<AppRuntime>();
+        let Some(cfg) = ensure_fresh_supabase_config(&app_clone, &rt).await else {
+            return;
+        };
+        let active_iso = Utc::now().to_rfc3339();
+        let _ = rt
+            .supabase_client
+            .update_own_profile_presence(
+                &cfg.project_url,
+                &cfg.publishable_key,
+                &cfg.access_token,
+                &cfg.user_id,
+                Some(&active_iso),
+                Some(ends_at_iso.as_deref()),
+            )
+            .await;
+    });
+}
+
 #[tauri::command]
 fn start_focus_session(
     app: AppHandle,
@@ -1274,6 +1367,9 @@ fn start_focus_session(
             completed_triggered: false,
         });
     }
+    runtime.touch_last_active();
+    let ends_at = runtime.sync_local_focus_ends_at_from_session();
+    spawn_sync_focus_ends_at(&app, ends_at);
     runtime.persist_and_broadcast(&app, false)
 }
 
@@ -1294,6 +1390,9 @@ fn toggle_focus_pause(app: AppHandle, runtime: State<'_, AppRuntime>) -> Desktop
             }
         }
     }
+    runtime.touch_last_active();
+    let ends_at = runtime.sync_local_focus_ends_at_from_session();
+    spawn_sync_focus_ends_at(&app, ends_at);
     runtime.persist_and_broadcast(&app, false)
 }
 
@@ -1328,6 +1427,9 @@ fn advance_focus_phase(app: AppHandle, runtime: State<'_, AppRuntime>) -> Deskto
         };
         s.active_focus_session = next;
     }
+    runtime.touch_last_active();
+    let ends_at = runtime.sync_local_focus_ends_at_from_session();
+    spawn_sync_focus_ends_at(&app, ends_at);
     runtime.persist_and_broadcast(&app, false)
 }
 
@@ -1337,6 +1439,9 @@ fn stop_focus_session(app: AppHandle, runtime: State<'_, AppRuntime>) -> Desktop
         let mut s = runtime.state.lock().unwrap();
         s.active_focus_session = None;
     }
+    runtime.touch_last_active();
+    let ends_at = runtime.sync_local_focus_ends_at_from_session();
+    spawn_sync_focus_ends_at(&app, ends_at);
     runtime.persist_and_broadcast(&app, false)
 }
 
@@ -1642,7 +1747,10 @@ async fn set_shared_item_status_internal(
         );
         prev
     };
-    let optimistic_state = runtime.persist_and_broadcast(app, false);
+    let optimistic_state = {
+        runtime.touch_last_active();
+        runtime.persist_and_broadcast(app, false)
+    };
 
     let push_res = if let Some(st) = normalized_status {
         runtime
@@ -1799,6 +1907,7 @@ fn toggle_widget_skip_task_internal(
         s.supabase_config.is_authenticated()
     };
 
+    runtime.touch_last_active();
     let state = runtime.persist_and_broadcast(app, !use_supabase);
     if use_supabase {
         let app_clone = app.clone();
@@ -1909,6 +2018,49 @@ async fn auth_resend_otp(
 }
 
 #[tauri::command]
+async fn auth_send_password_reset(
+    runtime: State<'_, AppRuntime>,
+    email: String,
+) -> Result<String, String> {
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    runtime
+        .supabase_client
+        .request_password_recovery(&normalized, publishable_key, &email)
+        .await?;
+    Ok("E-postana 6 haneli şifre sıfırlama kodu gönderildi.".to_string())
+}
+
+#[tauri::command]
+async fn auth_confirm_password_reset(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    email: String,
+    token: String,
+    new_password: String,
+) -> Result<String, String> {
+    if new_password.chars().count() < 6 {
+        return Err("Yeni şifre en az 6 karakter olmalı.".to_string());
+    }
+    let normalized = normalize_supabase_root_url(supabase_config::PROJECT_URL);
+    let publishable_key = supabase_config::PUBLISHABLE_KEY;
+    let session = runtime
+        .supabase_client
+        .verify_recovery_otp(&normalized, publishable_key, &email, &token)
+        .await?;
+    runtime
+        .supabase_client
+        .update_user_password(
+            &normalized,
+            publishable_key,
+            &session.access_token,
+            &new_password,
+        )
+        .await?;
+    finalize_authenticated_session(&app, &runtime, session).await
+}
+
+#[tauri::command]
 fn sign_out_supabase(
     app: AppHandle,
     runtime: State<'_, AppRuntime>,
@@ -1933,6 +2085,9 @@ fn auth_sign_out(
     }
     if let Ok(mut sig) = runtime.last_synced_profile_sig.lock() {
         *sig = None;
+    }
+    if let Ok(mut pushed) = runtime.last_activity_pushed_ms.lock() {
+        *pushed = 0;
     }
     runtime.persist_and_broadcast(&app, false)
 }
@@ -2049,6 +2204,48 @@ async fn create_shared_item(
             &item_type,
         )
         .await?;
+    runtime.touch_last_active();
+    let _ = refresh_social_state(&app, &runtime).await;
+    Ok(runtime.state.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn update_shared_item(
+    app: AppHandle,
+    runtime: State<'_, AppRuntime>,
+    item_id: String,
+    title: String,
+    item_type: Option<String>,
+) -> Result<DesktopLocalState, String> {
+    let cleaned = title.trim().to_string();
+    if cleaned.is_empty() {
+        return Err("Başlık boş olamaz.".to_string());
+    }
+    let Some(cfg) = ensure_fresh_supabase_config(&app, &runtime).await else {
+        return Err("Ortak öğe düzenlemek için giriş yap.".to_string());
+    };
+    runtime
+        .supabase_client
+        .update_shared_item(
+            &cfg.project_url,
+            &cfg.publishable_key,
+            &cfg.access_token,
+            &item_id,
+            &cleaned,
+            item_type.as_deref(),
+        )
+        .await?;
+    {
+        let mut s = runtime.state.lock().unwrap();
+        update_local_shared_item(
+            &mut s.social,
+            &item_id,
+            &cleaned,
+            item_type.as_deref(),
+        );
+    }
+    runtime.touch_last_active();
+    let _ = runtime.persist_and_broadcast(&app, false);
     let _ = refresh_social_state(&app, &runtime).await;
     Ok(runtime.state.lock().unwrap().clone())
 }
@@ -2092,6 +2289,7 @@ async fn delete_shared_item(
             &item_id,
         )
         .await?;
+    runtime.touch_last_active();
     let _ = refresh_social_state(&app, &runtime).await;
     Ok(runtime.state.lock().unwrap().clone())
 }
@@ -2296,12 +2494,16 @@ fn spawn_background_loops(app: AppHandle) {
                     off_day,
                     &today,
                     &updated_at_iso,
+                    Some(&updated_at_iso),
                 )
                 .await
                 .is_ok()
             {
                 if let Ok(mut g) = runtime.last_synced_profile_sig.lock() {
                     *g = Some(sig);
+                }
+                if let Ok(mut pushed) = runtime.last_activity_pushed_ms.lock() {
+                    *pushed = now_millis();
                 }
                 let mut changed = false;
                 {
@@ -2312,6 +2514,7 @@ fn spawn_background_loops(app: AppHandle) {
                         mp.is_off_day = off_day;
                         mp.stats_date = today.clone();
                         mp.updated_at = updated_at_iso.clone();
+                        mp.last_active_at = Some(updated_at_iso.clone());
                         let updated = mp.clone();
                         s.social.profiles_by_id.insert(cfg.user_id.clone(), updated);
                         changed = true;
@@ -2322,6 +2525,53 @@ fn spawn_background_loops(app: AppHandle) {
                     runtime.save_to_disk(&snap);
                     runtime.refresh_native_widgets(&snap);
                     let _ = app_prof.emit("kokina-state-updated", &snap);
+                }
+            }
+        }
+    });
+
+    // 1.6) Debounced last_active_at presence senkronu (2.5 sn)
+    let app_act = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let runtime = app_act.state::<AppRuntime>();
+        loop {
+            runtime.activity_sync_notify.notified().await;
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let now_ms = now_millis();
+            let last_ms = runtime
+                .last_activity_pushed_ms
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(0);
+            if last_ms > 0 && now_ms.saturating_sub(last_ms) < ACTIVITY_PUSH_DEBOUNCE_MS {
+                continue;
+            }
+            let Some(cfg) = ensure_fresh_supabase_config(&app_act, &runtime).await else {
+                continue;
+            };
+            let active_iso = {
+                let s = runtime.state.lock().unwrap();
+                s.social
+                    .my_profile
+                    .as_ref()
+                    .and_then(|mp| mp.last_active_at.clone())
+            }
+            .unwrap_or_else(|| Utc::now().to_rfc3339());
+            if runtime
+                .supabase_client
+                .update_own_profile_presence(
+                    &cfg.project_url,
+                    &cfg.publishable_key,
+                    &cfg.access_token,
+                    &cfg.user_id,
+                    Some(&active_iso),
+                    None,
+                )
+                .await
+                .is_ok()
+            {
+                if let Ok(mut g) = runtime.last_activity_pushed_ms.lock() {
+                    *g = now_millis();
                 }
             }
         }
@@ -2532,6 +2782,8 @@ fn spawn_background_loops(app: AppHandle) {
             };
 
             if let Some(finished) = focus_done {
+                let ends_at = runtime.sync_local_focus_ends_at_from_session();
+                spawn_sync_focus_ends_at(&app_sched, ends_at);
                 runtime.persist_and_broadcast(&app_sched, false);
                 let title = if finished.phase == FocusPhase::Break {
                     "Kokina • Mola Bitti"
@@ -2659,6 +2911,8 @@ pub fn run() {
         supabase_client: Arc::new(SupabaseRestClient::new()),
         push_notify: Arc::new(Notify::new()),
         profile_sync_notify: Arc::new(Notify::new()),
+        activity_sync_notify: Arc::new(Notify::new()),
+        last_activity_pushed_ms: Arc::new(Mutex::new(0)),
         realtime_wake: Arc::new(Notify::new()),
         last_synced_profile_sig: Arc::new(Mutex::new(None)),
         sync_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -2931,12 +3185,15 @@ pub fn run() {
             auth_sign_up,
             auth_verify_otp,
             auth_resend_otp,
+            auth_send_password_reset,
+            auth_confirm_password_reset,
             auth_sign_in,
             auth_sign_out,
             add_friend_by_code,
             respond_friend_request,
             remove_friend,
             create_shared_item,
+            update_shared_item,
             toggle_shared_completion,
             set_shared_item_status,
             delete_shared_item,

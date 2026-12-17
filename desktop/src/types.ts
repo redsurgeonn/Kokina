@@ -10,6 +10,7 @@ export type KokinaMood =
   | "PROUD"
   | "FOCUSED"
   | "SLEEPY"
+  | "SLEEPING"
   | "NIGHT_TIRED"
   | "MORNING_FRESH"
   | "EMPATHETIC"
@@ -152,6 +153,8 @@ export interface UserProfile {
   isOffDay?: boolean;
   statsDate?: string;
   updatedAt?: string;
+  lastActiveAt?: string | null;
+  focusEndsAt?: string | null;
   mascotConfig?: Record<string, unknown> | null;
 }
 
@@ -184,15 +187,53 @@ export function effectiveProfileStatsForDate(
   };
 }
 
+export const NIGHT_SLEEP_INACTIVITY_MS = 2 * 60 * 60 * 1000;
+
+export function parseIsoTimestampMillis(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function isFocusActiveAt(
+  focusEndsAt: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  const endsMs = parseIsoTimestampMillis(focusEndsAt);
+  return endsMs !== null && endsMs > nowMs;
+}
+
+export function isInactiveForAtLeast(
+  lastActiveAt: string | null | undefined,
+  nowMs: number,
+  thresholdMs: number
+): boolean {
+  const lastMs = parseIsoTimestampMillis(lastActiveAt);
+  if (lastMs === null) return false;
+  return nowMs - lastMs >= thresholdMs;
+}
+
 export function resolveKokinaMood(
   hourOfDay: number,
   dailyPoints: number,
   dailyTarget: number,
-  isOffDay: boolean
+  isOffDay: boolean,
+  isFocusActive: boolean = false,
+  lastActiveAt: string | null | undefined = null,
+  focusEndsAt: string | null | undefined = null,
+  nowMs: number = Date.now()
 ): KokinaMood {
   if (isOffDay) return "SLEEPY";
+  if (isFocusActive || isFocusActiveAt(focusEndsAt, nowMs)) return "FOCUSED";
   const hour = ((hourOfDay % 24) + 24) % 24;
-  if (hour >= 23 || hour <= 4) return "NIGHT_TIRED";
+  if (hour >= 23 || hour <= 4) {
+    if (isInactiveForAtLeast(lastActiveAt, nowMs, NIGHT_SLEEP_INACTIVITY_MS)) {
+      return "SLEEPING";
+    }
+    return "NIGHT_TIRED";
+  }
   const pct = dailyTarget > 0 ? Math.floor((Math.max(0, dailyPoints) * 100) / dailyTarget) : 0;
   if (pct >= 80) return "PROUD";
   if (pct >= 30) return "FOCUSED";

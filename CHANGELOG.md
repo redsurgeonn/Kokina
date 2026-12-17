@@ -1,5 +1,26 @@
 # Sürüm Geçmişi (Changelog)
 
+## v1.9.0 — 2026-12-17
+Android sürümü (`versionCode = 23`, `versionName = "1.9.0"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
+
+### Yenilikler ve İyileştirmeler
+- **Basılı Tutarak Görev & Rutin Düzenleme (`TactileCard`, `TaskEditorSheet`, `HomeScreen`, `SocialRepository`)**:
+  - Hem kişisel (`Room`) hem ortak (`shared_items`) görev ve rutin kartlarına basılı tutma (`combinedClickable` + hafif dokunsal titreşim) eklendi.
+  - Basılı tutulduğunda `TaskEditorSheet` seçili öğenin başlık ve türüyle dolu açılır; ortak öğelerde `PATCH /rest/v1/shared_items?id=eq.<id>` ile Supabase + `SocialCacheStore` güncellenir ve ana ekran widget'ları yenilenir.
+- **Ortak Rutin Yanlış İşaretleme Düzeltmesi (`SharedTaskCard`, `WidgetRemoteViewsService`, `BaseDoableWidgetProvider`)**:
+  - Ortak rutin kartındaki tek dokunuşla sessizce `skipped` işaretlenmeye yol açan ikili buton ve kart tıklaması kaldırıldı; ortak rutinler kişisel rutinlerle birebir aynı **Tik (`done`)** etkileşimine geçirildi ve `Pas` aksiyonu açık onay diyaloğuna bağlandı.
+- **Android Kar Yağışı Kesin Düzeltmesi (`KokinaMascot`, `WinterSnowEngine`, `SystemMotionPolicy`)**:
+  - `Canvas` `DrawScope` içinde koşulsuz `snowFrameTick.longValue` okumasıyla 0 recomposition / kesin 60 FPS draw invalidation sağlandı; `SystemMotionPolicy` içindeki Pil Tasarrufu yanlış pozitif kilidi kaldırıldı, tanecik yarıçapı ve tema kontrastı güçlendirildi. 17.5 sn hareketsizlikte 0 FPS LTPO uykusu ve statik kar birikimi korundu.
+- **Odak vs. Yorgunluk İfade Ayrımı & Gece Uyku Animasyonu (`KokinaMoodResolver`, `KokinaMascot`, `FriendsTabContent`)**:
+  - `UserProfile` içine `last_active_at` ve `focus_ends_at` alanları eklendi (`ON_RESUME`, görev/rutin aksiyonları ve odak sayacı başlangıç/bitişinde güncellenir).
+  - Odak (`FOCUSED`) modunda gözler tamamen açık ve keskin olup kaşlar göz çemberinin üstüne taşındı; `FriendsTabContent` kartlarında odaklanan arkadaşlar için kehribar çerçeve ve `"Odakta"` rozeti eklendi.
+  - Saat `23:00–04:59` arasında 2+ saat hareketsizlikte `SLEEPING` modu (~4 sn nefes esnemesi + süzülen vektör `z` harfleri) eklendi.
+- **Uygulama İçi 6 Haneli Kodla "Şifremi Unuttum" (`SupabaseSyncClient`, `KokinaSyncManager`, `SettingsScreen`)**:
+  - `POST /auth/v1/recover` -> 6 haneli kod (`POST /auth/v1/verify`, `type: "recovery"`) -> `PUT /auth/v1/user` ile şifre güncelleme ve otomatik giriş akışı eklendi.
+- **Platform Bazlı Akıllı Güncelleyici (`GitHubUpdateChecker`)**:
+  - `/repos/redsurgeonn/Kokina/releases?per_page=10` üzerinden yalnızca `.apk` asset'i barındıran kararlı sürümler kabul edilir; yalnızca Windows `.exe` içeren sürümler Android'de güncelleme bandı çıkarmaz.
+- **Birim Testleri & R8**: `KokinaMoodResolverTest`, `GitHubUpdateCheckerTest` ve `SocialAndOtpLogicTest` genişletildi; `proguard-rules.pro` güncellendi.
+
 ## v1.8.2 — 2026-12-14
 Android sürümü (`versionCode = 22`, `versionName = "1.8.2"`). Mevcut kurulumun üzerine sıfır veri kaybıyla kurulabilir (`applicationId = "com.kisisel.maruzkalma"` ve Room şeması `version = 1` korundu).
 

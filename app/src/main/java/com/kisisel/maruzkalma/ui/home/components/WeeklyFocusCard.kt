@@ -45,6 +45,7 @@ fun WeeklyFocusCard(
 
     TactileCard(
         onClick = onEditClick,
+        onLongClick = onEditClick,
         modifier = modifier,
         borderColor = semantic.amberEdge,
         edgeColor = semantic.amberEdge

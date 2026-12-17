@@ -5,9 +5,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -42,10 +44,12 @@ import androidx.compose.ui.unit.dp
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
 import com.kisisel.maruzkalma.ui.theme.LocalTactileColors
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TactileCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     containerColor: Color = LocalTactileColors.current.cardBackground,
     borderColor: Color = LocalTactileColors.current.cardBorder,
     edgeColor: Color = LocalTactileColors.current.cardEdge,
@@ -54,11 +58,13 @@ fun TactileCard(
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val view = LocalView.current
     val shape: Shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val interactive = onClick != null || onLongClick != null
     val pressProgress by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 1f else 0f,
+        targetValue = if (interactive && isPressed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
         label = "tactile_card_press"
     )
@@ -81,11 +87,17 @@ fun TactileCard(
                 .padding(bottom = edgeDepth)
                 .graphicsLayer { translationY = pressProgress * 2.dp.toPx() }
                 .then(
-                    if (onClick != null) {
-                        Modifier.clickable(
+                    if (interactive) {
+                        Modifier.combinedClickable(
                             interactionSource = interactionSource,
                             indication = null,
-                            onClick = onClick
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick?.let { longAction ->
+                                {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    longAction()
+                                }
+                            }
                         )
                     } else {
                         Modifier

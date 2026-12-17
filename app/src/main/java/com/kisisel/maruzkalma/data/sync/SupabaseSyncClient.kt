@@ -259,6 +259,102 @@ class SupabaseSyncClient(
         }
     }
 
+    suspend fun requestPasswordRecovery(
+        rawUrl: String,
+        publishableKey: String,
+        email: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val trimmedEmail = email.trim()
+            require(trimmedEmail.isNotBlank()) { "Geçerli bir e-posta adresi gir." }
+
+            val bodyJson = buildJsonObject {
+                put("email", trimmedEmail)
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/recover")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Şifre sıfırlama kodu gönderilemedi (HTTP ${resp.code})"))
+                }
+            }
+        }
+    }
+
+    suspend fun verifyRecoveryOtp(
+        rawUrl: String,
+        publishableKey: String,
+        email: String,
+        token: String
+    ): Result<SupabaseAuthSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val trimmedEmail = email.trim()
+            val cleanToken = token.trim().filter { it.isDigit() }
+            require(cleanToken.length == 6) { "6 haneli sıfırlama kodunu eksiksiz gir." }
+
+            val bodyJson = buildJsonObject {
+                put("email", trimmedEmail)
+                put("token", cleanToken)
+                put("type", "recovery")
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/verify")
+                .header("apikey", publishableKey.trim())
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Sıfırlama kodu geçersiz (HTTP ${resp.code})"))
+                }
+                SupabaseAuthParser.parseSession(rawBody, trimmedEmail).toSyncSession()
+            }
+        }
+    }
+
+    suspend fun updateUserPassword(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        newPassword: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            require(newPassword.length >= 6) { "Yeni şifre en az 6 karakter olmalı." }
+
+            val bodyJson = buildJsonObject {
+                put("password", newPassword)
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$root/auth/v1/user")
+                .header("apikey", publishableKey.trim())
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json")
+                .put(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error(extractErrorMessage(rawBody, "Şifre güncellenemedi (HTTP ${resp.code})"))
+                }
+            }
+        }
+    }
+
     private fun ParsedAuthSession.toSyncSession(): SupabaseAuthSession = SupabaseAuthSession(
         accessToken = accessToken,
         refreshToken = refreshToken,

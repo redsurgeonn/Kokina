@@ -45,7 +45,7 @@ object WinterSnowPolicy {
  * hareketsizlikte yumuşakça sönüp 0 FPS uykuya geçen yaşam döngüsü.
  */
 class WinterSnowEngine(
-    val maxParticles: Int = 18,
+    val maxParticles: Int = 22,
     private val idleSleepSec: Float = 17.5f,
     private val idleFadeDurationSec: Float = 2.0f,
     private val random: Random = Random.Default
@@ -84,7 +84,7 @@ class WinterSnowEngine(
             u[i] = 0.06f + random.nextFloat() * 0.88f
             v[i] = random.nextFloat()
             fallSpeed[i] = 0.11f + random.nextFloat() * 0.09f
-            radiusDp[i] = 1.2f + random.nextFloat() * 0.9f
+            radiusDp[i] = 1.55f + random.nextFloat() * 1.15f
             swayPhase[i] = random.nextFloat() * 6.2831855f
             swayFreq[i] = 1.2f + random.nextFloat() * 1.0f
             swayAmp[i] = 0.025f + random.nextFloat() * 0.03f

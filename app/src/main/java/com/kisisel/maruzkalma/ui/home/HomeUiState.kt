@@ -7,12 +7,14 @@ import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
 import com.kisisel.maruzkalma.domain.focus.FocusPreferences
 import com.kisisel.maruzkalma.domain.habit.HabitGraduationStatus
 import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
+import com.kisisel.maruzkalma.domain.mascot.WinterSeasonHelper
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
 import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
 import com.kisisel.maruzkalma.domain.sync.UserProfile
 import com.kisisel.maruzkalma.ui.home.components.IslandBanner
+import java.time.LocalDate
 
 enum class HomeTab(val labelTr: String, val taskType: TaskType?) {
     TASKS("Görevler", TaskType.ONE_TIME),
@@ -42,6 +44,7 @@ data class ActiveSkipFlow(
 
 data class ActiveEditorFlow(
     val editingTask: TaskEntity?,
+    val editingSharedItem: ResolvedSharedItem? = null,
     val defaultType: TaskType,
     val graduationStatus: HabitGraduationStatus? = null,
     val trackingMode: HabitTrackingMode = HabitTrackingMode.AUTO,
@@ -74,7 +77,7 @@ data class HomeUiState(
     val availableUpdateUrl: String? = null,
     val snackbarMessage: String? = null,
     val mascotGravityEnabled: Boolean = true,
-    val winterSnowEnabled: Boolean = false,
+    val winterSnowEnabled: Boolean = WinterSeasonHelper.isWinterMonth(LocalDate.now().monthValue),
     val isSignedIn: Boolean = false,
     val myProfile: UserProfile? = null,
     val acceptedFriends: List<ResolvedFriend> = emptyList(),

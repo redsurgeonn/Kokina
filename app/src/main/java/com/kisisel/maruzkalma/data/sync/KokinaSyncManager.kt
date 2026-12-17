@@ -235,6 +235,64 @@ class KokinaSyncManager(
             )
         }
 
+    suspend fun requestPasswordRecovery(email: String): Result<Unit> =
+        withContext(BackgroundSyncDispatcher.dispatcher) {
+            val trimmedEmail = email.trim()
+            if (trimmedEmail.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Geçerli bir e-posta adresi gir."))
+            }
+            val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+            supabaseClient.requestPasswordRecovery(
+                rawUrl = normalizedUrl,
+                publishableKey = SupabaseConstants.PUBLISHABLE_KEY,
+                email = trimmedEmail
+            )
+        }
+
+    suspend fun verifyRecoveryOtpAndResetPassword(
+        email: String,
+        token: String,
+        newPassword: String
+    ): SyncResult = withContext(BackgroundSyncDispatcher.dispatcher) {
+        if (newPassword.length < 6) {
+            return@withContext SyncResult.Failure("Yeni şifre en az 6 karakter olmalı.")
+        }
+        val normalizedUrl = SupabaseUrlNormalizer.normalizeRootUrl(SupabaseConstants.PROJECT_URL)
+        val publishableKey = SupabaseConstants.PUBLISHABLE_KEY
+        val deviceId = preferencesRepository.getOrCreateDeviceId()
+
+        val verifyResult = supabaseClient.verifyRecoveryOtp(
+            rawUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            email = email.trim(),
+            token = token
+        )
+        val session = verifyResult.getOrElse { err ->
+            val msg = err.message ?: "Doğrulama kodu geçersiz."
+            preferencesRepository.updateSupabaseStatus(msg)
+            return@withContext SyncResult.Failure(msg)
+        }
+
+        val updateRes = supabaseClient.updateUserPassword(
+            rawUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            accessToken = session.accessToken,
+            newPassword = newPassword
+        )
+        updateRes.onFailure { err ->
+            val msg = err.message ?: "Şifre güncellenemedi."
+            preferencesRepository.updateSupabaseStatus(msg)
+            return@withContext SyncResult.Failure(msg)
+        }
+
+        finalizeAuthenticatedSession(
+            normalizedUrl = normalizedUrl,
+            publishableKey = publishableKey,
+            session = session,
+            deviceId = deviceId
+        )
+    }
+
     suspend fun getFreshSupabaseConfig(): SupabaseConfig? =
         withContext(BackgroundSyncDispatcher.dispatcher) {
             ensureFreshSupabaseConfig()

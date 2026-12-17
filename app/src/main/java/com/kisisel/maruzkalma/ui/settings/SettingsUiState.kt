@@ -1,6 +1,7 @@
 package com.kisisel.maruzkalma.ui.settings
 
 import com.kisisel.maruzkalma.data.preferences.UserPreferences
+import com.kisisel.maruzkalma.domain.mascot.WinterSeasonHelper
 import com.kisisel.maruzkalma.domain.model.ThemeMode
 import com.kisisel.maruzkalma.domain.sync.RealtimeConnectionState
 import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
@@ -8,6 +9,7 @@ import com.kisisel.maruzkalma.domain.sync.SupabaseConfig
 import com.kisisel.maruzkalma.domain.sync.SyncConfig
 import com.kisisel.maruzkalma.domain.sync.UserProfile
 import com.kisisel.maruzkalma.domain.update.UpdateCacheState
+import java.time.LocalDate
 
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -30,9 +32,11 @@ data class SettingsUiState(
     val outgoingFriendRequests: List<ResolvedFriend> = emptyList(),
     val pendingOtpEmail: String? = null,
     val otpResendCountdownSec: Int = 0,
+    val pendingRecoveryEmail: String? = null,
+    val recoveryResendCountdownSec: Int = 0,
     val updateCache: UpdateCacheState = UpdateCacheState(),
     val isBusy: Boolean = false,
     val snackbarMessage: String? = null,
     val mascotGravityEnabled: Boolean = true,
-    val winterSnowEnabled: Boolean = false
+    val winterSnowEnabled: Boolean = WinterSeasonHelper.isWinterMonth(LocalDate.now().monthValue)
 )

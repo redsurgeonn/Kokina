@@ -11,6 +11,7 @@ import com.kisisel.maruzkalma.domain.sync.UserProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -59,18 +60,85 @@ class SupabaseSocialClient(
         dailyTarget: Int,
         isOffDay: Boolean,
         statsDate: String,
-        updatedAtIso: String
+        updatedAtIso: String,
+        lastActiveAtIso: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val uid = URLEncoder.encode(userId, "UTF-8")
+            val payloads = buildList {
+                if (!lastActiveAtIso.isNullOrBlank()) {
+                    add(
+                        buildJsonObject {
+                            put("daily_points", dailyPoints.coerceAtLeast(0))
+                            put("daily_target", dailyTarget.coerceAtLeast(1))
+                            put("is_off_day", isOffDay)
+                            put("stats_date", statsDate)
+                            put("updated_at", updatedAtIso)
+                            put("last_active_at", lastActiveAtIso)
+                        }.toString()
+                    )
+                }
+                add(
+                    buildJsonObject {
+                        put("daily_points", dailyPoints.coerceAtLeast(0))
+                        put("daily_target", dailyTarget.coerceAtLeast(1))
+                        put("is_off_day", isOffDay)
+                        put("stats_date", statsDate)
+                        put("updated_at", updatedAtIso)
+                    }.toString()
+                )
+            }
+
+            var lastError = "Profil istatistikleri güncellenemedi."
+            for (payload in payloads) {
+                val request = Request.Builder()
+                    .url("$root/rest/v1/profiles?id=eq.$uid")
+                    .header("apikey", publishableKey.trim())
+                    .header("Authorization", "Bearer $accessToken")
+                    .header("Content-Type", "application/json")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMediaType))
+                    .build()
+
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) return@runCatching
+                    lastError = extractError(body, "Profil istatistikleri güncellenemedi (HTTP ${resp.code})")
+                    if (!body.contains("PGRST204") && !body.contains("42703")) {
+                        error(lastError)
+                    }
+                }
+            }
+            error(lastError)
+        }
+    }
+
+    suspend fun updateOwnProfilePresence(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        userId: String,
+        lastActiveAtIso: String?,
+        focusEndsAtIso: String?,
+        updateFocusEndsAt: Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
             val uid = URLEncoder.encode(userId, "UTF-8")
             val payload = buildJsonObject {
-                put("daily_points", dailyPoints.coerceAtLeast(0))
-                put("daily_target", dailyTarget.coerceAtLeast(1))
-                put("is_off_day", isOffDay)
-                put("stats_date", statsDate)
-                put("updated_at", updatedAtIso)
-            }.toString()
+                if (!lastActiveAtIso.isNullOrBlank()) {
+                    put("last_active_at", lastActiveAtIso)
+                }
+                if (updateFocusEndsAt) {
+                    if (focusEndsAtIso.isNullOrBlank()) {
+                        put("focus_ends_at", JsonNull)
+                    } else {
+                        put("focus_ends_at", focusEndsAtIso)
+                    }
+                }
+            }
+            if (payload.isEmpty()) return@runCatching
 
             val request = Request.Builder()
                 .url("$root/rest/v1/profiles?id=eq.$uid")
@@ -78,14 +146,14 @@ class SupabaseSocialClient(
                 .header("Authorization", "Bearer $accessToken")
                 .header("Content-Type", "application/json")
                 .header("Prefer", "return=minimal")
-                .patch(payload.toRequestBody(jsonMediaType))
+                .patch(payload.toString().toRequestBody(jsonMediaType))
                 .build()
 
             httpClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error(extractError(body, "Profil istatistikleri güncellenemedi (HTTP ${resp.code})"))
-                }
+                if (resp.isSuccessful) return@runCatching
+                if (body.contains("PGRST204") || body.contains("42703")) return@runCatching
+                error(extractError(body, "Profil durumu güncellenemedi (HTTP ${resp.code})"))
             }
         }
     }
@@ -357,6 +425,51 @@ class SupabaseSocialClient(
                         )
                     }
                     lastError = extractError(body, "Ortak görev oluşturulamadı (HTTP ${resp.code})")
+                    if (!body.contains("PGRST204") && !body.contains("42703")) {
+                        error(lastError)
+                    }
+                }
+            }
+            error(lastError)
+        }
+    }
+
+    suspend fun updateSharedItem(
+        rawUrl: String,
+        publishableKey: String,
+        accessToken: String,
+        itemId: String,
+        title: String,
+        itemType: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = SupabaseUrlNormalizer.normalizeRootUrl(rawUrl)
+            val id = URLEncoder.encode(itemId, "UTF-8")
+            val cleanTitle = title.trim()
+            val payloads = listOf(
+                buildJsonObject {
+                    put("title", cleanTitle)
+                    put("item_type", itemType)
+                }.toString(),
+                buildJsonObject {
+                    put("title", cleanTitle)
+                }.toString()
+            )
+            var lastError = "Ortak öğe güncellenemedi."
+            for (payload in payloads) {
+                val request = Request.Builder()
+                    .url("$root/rest/v1/shared_items?id=eq.$id")
+                    .header("apikey", publishableKey.trim())
+                    .header("Authorization", "Bearer $accessToken")
+                    .header("Content-Type", "application/json")
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMediaType))
+                    .build()
+
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) return@runCatching
+                    lastError = extractError(body, "Ortak öğe güncellenemedi (HTTP ${resp.code})")
                     if (!body.contains("PGRST204") && !body.contains("42703")) {
                         error(lastError)
                     }

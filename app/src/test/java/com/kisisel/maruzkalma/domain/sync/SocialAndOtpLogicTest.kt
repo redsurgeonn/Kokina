@@ -333,4 +333,64 @@ class SocialAndOtpLogicTest {
         assertEquals(0, SharedCompletionMatcher.dailyScoreForMyCompletions(initial.copy(sharedCompletions = cleared), me, "2026-12-14"))
         assertTrue(cleared.any { it.itemId == "item-1" && it.userId == partner })
     }
+
+    @Test
+    fun `profile parser extracts last_active_at and focus_ends_at safely`() {
+        val raw = """
+            [
+              {
+                "id": "u-1",
+                "display_name": "Ege",
+                "friend_code": "K7M4P2",
+                "last_active_at": "2026-12-17T06:00:00+00:00",
+                "focus_ends_at": "2026-12-17T08:00:00Z"
+              },
+              {
+                "id": "u-2",
+                "display_name": "Ada",
+                "friend_code": "A1B2C3",
+                "last_active_at": null,
+                "focus_ends_at": null
+              }
+            ]
+        """.trimIndent()
+        val profiles = SocialJsonParser.parseProfileList(raw)
+        assertEquals(2, profiles.size)
+        assertEquals("2026-12-17T06:00:00+00:00", profiles[0].lastActiveAt)
+        assertEquals("2026-12-17T08:00:00Z", profiles[0].focusEndsAt)
+        assertEquals("", profiles[1].lastActiveAt)
+        assertEquals("", profiles[1].focusEndsAt)
+    }
+
+    @Test
+    fun `shared item update and primary routine toggle never emit skipped implicitly`() {
+        val items = listOf(
+            SharedItemRecord(
+                id = "item-1",
+                ownerId = "u1",
+                partnerId = "u2",
+                title = "Eski Başlık",
+                itemType = SharedCompletionMatcher.ITEM_TYPE_TASK
+            )
+        )
+        val updated = SharedCompletionMatcher.updateLocalSharedItem(
+            items = items,
+            itemId = "item-1",
+            title = "  Yeni Rutin  ",
+            itemType = SharedCompletionMatcher.ITEM_TYPE_ROUTINE
+        )
+        assertEquals("Yeni Rutin", updated[0].title)
+        assertEquals(SharedCompletionMatcher.ITEM_TYPE_ROUTINE, updated[0].itemType)
+
+        assertEquals(
+            SharedCompletionMatcher.STATUS_DONE,
+            SharedCompletionMatcher.nextStatusForPrimaryToggle(SharedCompletionStatus.PENDING)
+        )
+        assertNull(SharedCompletionMatcher.nextStatusForPrimaryToggle(SharedCompletionStatus.DONE))
+        assertNull(SharedCompletionMatcher.nextStatusForPrimaryToggle(SharedCompletionStatus.SKIPPED))
+        assertEquals(
+            SharedCompletionMatcher.STATUS_SKIPPED,
+            SharedCompletionMatcher.nextStatusForExplicitSkip()
+        )
+    }
 }

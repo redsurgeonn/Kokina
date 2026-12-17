@@ -14,6 +14,7 @@ import com.kisisel.maruzkalma.data.sync.SocialRepository
 import com.kisisel.maruzkalma.data.update.GitHubUpdateChecker
 import com.kisisel.maruzkalma.domain.evaluation.EvaluationFeedbackGenerator
 import com.kisisel.maruzkalma.domain.focus.ActiveFocusSession
+import com.kisisel.maruzkalma.domain.focus.FocusPhase
 import com.kisisel.maruzkalma.domain.focus.FocusPreferences
 import com.kisisel.maruzkalma.domain.focus.FocusScheduleCalculator
 import com.kisisel.maruzkalma.domain.habit.HabitGraduationEvaluator
@@ -268,6 +269,7 @@ class HomeViewModel(
         suppressQueueUntilResume = false
         syncManager.onAppResumed()
         socialRepository.triggerRefreshAsync()
+        socialRepository.touchLastActiveDebounced(force = true)
         viewModelScope.launch {
             val today = DateKeyProvider.todayKey()
             val rolledOver = repository.syncDayRolloverIfNeeded(today)
@@ -325,6 +327,7 @@ class HomeViewModel(
             preferencesRepository.setActiveFocusSession(session)
             FocusAlarmScheduler.scheduleAlarm(context, session.endTimeMillis)
             FocusAlarmScheduler.showOngoingNotification(context, session)
+            socialRepository.syncFocusEndsAt(session.endTimeMillis)
         }
     }
 
@@ -342,6 +345,12 @@ class HomeViewModel(
             }
             preferencesRepository.setActiveFocusSession(updated)
             FocusAlarmScheduler.showOngoingNotification(context, updated)
+            val focusEndsAt = if (!updated.isPaused && updated.phase == FocusPhase.FOCUS) {
+                updated.endTimeMillis
+            } else {
+                null
+            }
+            socialRepository.syncFocusEndsAt(focusEndsAt)
         }
     }
 
@@ -358,6 +367,8 @@ class HomeViewModel(
                 preferencesRepository.setActiveFocusSession(next)
                 FocusAlarmScheduler.scheduleAlarm(context, next.endTimeMillis)
                 FocusAlarmScheduler.showOngoingNotification(context, next)
+                val focusEndsAt = if (next.phase == FocusPhase.FOCUS) next.endTimeMillis else null
+                socialRepository.syncFocusEndsAt(focusEndsAt)
             } else {
                 stopTimer(context)
             }
@@ -371,6 +382,7 @@ class HomeViewModel(
             FocusAlarmScheduler.cancelAlarmNotification(context)
             FocusAlarmSoundPlayer.stop()
             preferencesRepository.setActiveFocusSession(null)
+            socialRepository.syncFocusEndsAt(null)
         }
     }
 
@@ -381,6 +393,7 @@ class HomeViewModel(
             FocusAlarmScheduler.cancelAlarmNotification(context)
             FocusAlarmSoundPlayer.stop()
             preferencesRepository.setActiveFocusSession(null)
+            socialRepository.syncFocusEndsAt(null)
             selectedFocusTaskIdFlow.value = null
 
             val taskId = session.taskId ?: return@launch
@@ -455,6 +468,7 @@ class HomeViewModel(
                 )
             }
             dialogStateFlow.update { it.copy(completeFlow = null) }
+            socialRepository.touchLastActiveDebounced()
 
             val graduatedNow = checkFirstTimeGraduation(flow.task)
             if (graduatedNow) {
@@ -497,6 +511,7 @@ class HomeViewModel(
                 dateKey = currentDateKeyFlow.value
             )
             dialogStateFlow.update { it.copy(skipFlow = null) }
+            socialRepository.touchLastActiveDebounced()
             showIslandBanner(
                 IslandBanner.Skipped(showOffDayAction = !uiState.value.isOffDayMode),
                 4_500L
@@ -538,6 +553,23 @@ class HomeViewModel(
                     )
                 )
             }
+        }
+    }
+
+    fun openEditSharedItemEditor(item: ResolvedSharedItem) {
+        val defaultType = if (item.item.itemType == SharedCompletionMatcher.ITEM_TYPE_ROUTINE) {
+            TaskType.DAILY_ROUTINE
+        } else {
+            TaskType.ONE_TIME
+        }
+        dialogStateFlow.update {
+            it.copy(
+                editorFlow = ActiveEditorFlow(
+                    editingTask = null,
+                    editingSharedItem = item,
+                    defaultType = defaultType
+                )
+            )
         }
     }
 
@@ -584,6 +616,7 @@ class HomeViewModel(
                 RoutineReminderScheduler.cancelAllForTask(context, savedId)
             }
             dialogStateFlow.update { it.copy(editorFlow = null) }
+            socialRepository.touchLastActiveDebounced()
         }
     }
 
@@ -594,6 +627,7 @@ class HomeViewModel(
                 selectedFocusTaskIdFlow.value = null
             }
             dialogStateFlow.update { it.copy(editorFlow = null) }
+            socialRepository.touchLastActiveDebounced()
             showSnackbar("Görev arşivlendi; geçmiş kayıtları korundu.")
         }
     }
@@ -621,11 +655,43 @@ class HomeViewModel(
             dialogStateFlow.update { it.copy(editorFlow = null) }
             res.fold(
                 onSuccess = {
+                    socialRepository.touchLastActiveDebounced()
                     val label = if (type == TaskType.DAILY_ROUTINE) "Ortak rutin eklendi." else "Ortak görev eklendi."
                     showSnackbar(label)
                 },
                 onFailure = { err ->
                     showSnackbar(err.message ?: "Ortak öğe oluşturulamadı.")
+                }
+            )
+        }
+    }
+
+    fun updateSharedItem(
+        itemId: String,
+        title: String,
+        type: TaskType
+    ) {
+        val cleaned = title.trim()
+        if (cleaned.isEmpty()) return
+        val itemType = if (type == TaskType.DAILY_ROUTINE) {
+            SharedCompletionMatcher.ITEM_TYPE_ROUTINE
+        } else {
+            SharedCompletionMatcher.ITEM_TYPE_TASK
+        }
+        viewModelScope.launch {
+            val res = socialRepository.updateSharedItem(
+                itemId = itemId,
+                title = cleaned,
+                itemType = itemType
+            )
+            dialogStateFlow.update { it.copy(editorFlow = null) }
+            res.fold(
+                onSuccess = {
+                    socialRepository.touchLastActiveDebounced()
+                    showSnackbar("Ortak öğe güncellendi.")
+                },
+                onFailure = { err ->
+                    showSnackbar(err.message ?: "Ortak öğe güncellenemedi.")
                 }
             )
         }
@@ -641,6 +707,7 @@ class HomeViewModel(
             )
             res.fold(
                 onSuccess = {
+                    socialRepository.touchLastActiveDebounced()
                     showIslandBanner(
                         IslandBanner.Completed("Tamamlandı • +${SharedCompletionMatcher.DEFAULT_SHARED_ITEM_SCORE}p"),
                         3_000L
@@ -663,6 +730,7 @@ class HomeViewModel(
             )
             res.fold(
                 onSuccess = {
+                    socialRepository.touchLastActiveDebounced()
                     showIslandBanner(
                         IslandBanner.Skipped(showOffDayAction = !uiState.value.isOffDayMode),
                         4_500L
@@ -683,7 +751,9 @@ class HomeViewModel(
                 localTodayKey = currentDateKeyFlow.value,
                 status = null
             )
-            res.onFailure { err ->
+            res.onSuccess {
+                socialRepository.touchLastActiveDebounced()
+            }.onFailure { err ->
                 showSnackbar(err.message ?: "Durum geri alınamadı.")
             }
         }
@@ -733,7 +803,10 @@ class HomeViewModel(
         viewModelScope.launch {
             val res = socialRepository.deleteSharedItem(itemId)
             res.fold(
-                onSuccess = { showSnackbar("Ortak öğe silindi.") },
+                onSuccess = {
+                    socialRepository.touchLastActiveDebounced()
+                    showSnackbar("Ortak öğe silindi.")
+                },
                 onFailure = { err -> showSnackbar(err.message ?: "Ortak öğe silinemedi.") }
             )
         }
@@ -778,6 +851,7 @@ class HomeViewModel(
                         tasksById = mapOf(task.id to task)
                     )
                     showIslandBanner(IslandBanner.Completed("Tamamlandı • +${earned}p"), 3_000L)
+                    socialRepository.touchLastActiveDebounced()
                     return@launch
                 }
             }
@@ -824,6 +898,7 @@ class HomeViewModel(
                     ))
             if (alreadyResolved) {
                 dialogStateFlow.update { it.copy(completeFlow = null) }
+            socialRepository.touchLastActiveDebounced()
                 preferencesRepository.removePendingEvaluation(openFlow.task.id, dateKey)
                 openNextPendingEvaluationIfNeeded(resetSessionTotal = false)
             }

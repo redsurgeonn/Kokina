@@ -71,6 +71,7 @@ fun FriendsTabContent(
     outgoingRequests: List<ResolvedFriend>,
     currentDateKey: String,
     currentHour: Int,
+    nowMillis: Long = System.currentTimeMillis(),
     isBusy: Boolean,
     onSendFriendRequest: (String) -> Unit,
     onAcceptRequest: (String) -> Unit,
@@ -379,6 +380,7 @@ fun FriendsTabContent(
                     friend = friend,
                     currentDateKey = currentDateKey,
                     currentHour = currentHour,
+                    nowMillis = nowMillis,
                     onClick = { pendingRemoveFriend = friend },
                     modifier = Modifier.animateItem()
                 )
@@ -416,6 +418,7 @@ private fun FriendPeerCard(
     friend: ResolvedFriend,
     currentDateKey: String,
     currentHour: Int,
+    nowMillis: Long,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -426,11 +429,16 @@ private fun FriendPeerCard(
         profile = friend.profile,
         localTodayKey = currentDateKey
     )
+    val isFriendFocusing = !effectiveStats.isOffDay &&
+        KokinaMoodResolver.isFocusActiveAt(friend.profile?.focusEndsAt, nowMillis)
     val friendMood = KokinaMoodResolver.resolve(
         hourOfDay = currentHour,
         dailyPoints = effectiveStats.dailyPoints,
         dailyTarget = effectiveStats.dailyTarget,
-        isOffDay = effectiveStats.isOffDay
+        isOffDay = effectiveStats.isOffDay,
+        lastActiveAtIso = friend.profile?.lastActiveAt,
+        focusEndsAtIso = friend.profile?.focusEndsAt,
+        nowMillis = nowMillis
     )
 
     val rawFraction = effectiveStats.dailyPoints.toFloat() / effectiveStats.dailyTarget.toFloat()
@@ -451,6 +459,8 @@ private fun FriendPeerCard(
 
     TactileCard(
         onClick = onClick,
+        borderColor = if (isFriendFocusing) semantic.amberEdge else tactile.cardBorder,
+        edgeColor = if (isFriendFocusing) semantic.amberEdge else tactile.cardEdge,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -472,12 +482,35 @@ private fun FriendPeerCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = friend.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tactile.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = friend.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactile.onSurface
+                        )
+                        if (isFriendFocusing) {
+                            val focusBadgeShape = RoundedCornerShape(6.dp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(focusBadgeShape)
+                                    .background(semantic.amberFill.copy(alpha = 0.22f))
+                                    .border(1.dp, semantic.amberEdge, focusBadgeShape)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Odakta",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.amberFill
+                                )
+                            }
+                        }
+                    }
                     if (!effectiveStats.isOffDay) {
                         Text(
                             text = "${effectiveStats.dailyPoints} / ${effectiveStats.dailyTarget}",

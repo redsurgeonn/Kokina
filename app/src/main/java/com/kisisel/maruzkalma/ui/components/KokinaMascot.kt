@@ -82,7 +82,7 @@ fun KokinaMascot(
     snowEnabled: Boolean = false,
     reduceMotion: Boolean = false
 ) {
-    // Off-Day/Gece/Gururlu dışındaki sakin/sabah durumları Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
+    // Off-Day/Uyuyor/Gece/Gururlu dışındaki sakin/sabah durumları Odak sekmesinde (2) kararlı FOCUSED bakışa geçer
     val effectiveMood = if ((mood == KokinaMood.CALM || mood == KokinaMood.MORNING_FRESH) && activeTabIndex == 2) {
         KokinaMood.FOCUSED
     } else {
@@ -97,6 +97,7 @@ fun KokinaMascot(
     val leafSwingState = remember { mutableFloatStateOf(0f) }
     val gravityLeafState = remember { mutableFloatStateOf(0f) }
     val eyeSwipeState = remember { mutableFloatStateOf(0f) }
+    val sleepPhaseState = remember { mutableFloatStateOf(0f) }
     val blinkAnim = remember { Animatable(0f) }
 
     val snowEngine = remember { WinterSnowEngine() }
@@ -344,7 +345,7 @@ fun KokinaMascot(
 
     val moodSpring = spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
     val sleepClosedBlend by animateFloatAsState(
-        targetValue = if (effectiveMood == KokinaMood.SLEEPY) 1f else 0f,
+        targetValue = if (effectiveMood == KokinaMood.SLEEPY || effectiveMood == KokinaMood.SLEEPING) 1f else 0f,
         animationSpec = moodSpring,
         label = "kokina_sleep_blend"
     )
@@ -354,7 +355,7 @@ fun KokinaMascot(
         label = "kokina_proud_blend"
     )
     val tiredLidDrop by animateFloatAsState(
-        targetValue = if (effectiveMood == KokinaMood.NIGHT_TIRED) 0.48f else 0f,
+        targetValue = if (effectiveMood == KokinaMood.NIGHT_TIRED) 0.52f else 0f,
         animationSpec = moodSpring,
         label = "kokina_tired_lid"
     )
@@ -366,7 +367,8 @@ fun KokinaMascot(
     val pupilScaleAnim by animateFloatAsState(
         targetValue = when (effectiveMood) {
             KokinaMood.MORNING_FRESH -> 1.14f
-            KokinaMood.NIGHT_TIRED, KokinaMood.ROTTEN -> 0.86f
+            KokinaMood.FOCUSED -> 1.04f
+            KokinaMood.NIGHT_TIRED, KokinaMood.ROTTEN -> 0.85f
             else -> 1.0f
         },
         animationSpec = moodSpring,
@@ -376,9 +378,11 @@ fun KokinaMascot(
         targetValue = when (effectiveMood) {
             KokinaMood.PROUD -> 6.2f
             KokinaMood.MORNING_FRESH -> 5.6f
-            KokinaMood.FOCUSED, KokinaMood.CALM -> 5.0f
+            KokinaMood.FOCUSED -> 5.4f
+            KokinaMood.CALM -> 5.0f
             KokinaMood.EMPATHETIC -> 4.5f
-            KokinaMood.NIGHT_TIRED -> 3.8f
+            KokinaMood.NIGHT_TIRED -> 3.6f
+            KokinaMood.SLEEPING -> 3.2f
             KokinaMood.SLEEPY -> 3.6f
             KokinaMood.ROTTEN -> 6.5f
         },
@@ -390,10 +394,11 @@ fun KokinaMascot(
             KokinaMood.PROUD -> 55.5f
             KokinaMood.MORNING_FRESH -> 56.0f
             KokinaMood.CALM -> 56.5f
-            KokinaMood.FOCUSED -> 57.0f
+            KokinaMood.FOCUSED -> 56.8f
             KokinaMood.EMPATHETIC -> 57.5f
             KokinaMood.SLEEPY -> 58.0f
-            KokinaMood.NIGHT_TIRED -> 58.2f
+            KokinaMood.SLEEPING -> 58.2f
+            KokinaMood.NIGHT_TIRED -> 58.4f
             KokinaMood.ROTTEN -> 61.5f
         },
         animationSpec = moodSpring,
@@ -404,15 +409,36 @@ fun KokinaMascot(
             KokinaMood.PROUD -> 63.0f
             KokinaMood.MORNING_FRESH -> 62.2f
             KokinaMood.CALM -> 61.5f
-            KokinaMood.FOCUSED -> 61.2f
+            KokinaMood.FOCUSED -> 61.6f
             KokinaMood.SLEEPY -> 60.2f
+            KokinaMood.SLEEPING -> 59.8f
             KokinaMood.EMPATHETIC -> 59.8f
-            KokinaMood.NIGHT_TIRED -> 59.2f
+            KokinaMood.NIGHT_TIRED -> 59.0f
             KokinaMood.ROTTEN -> 56.5f
         },
         animationSpec = moodSpring,
         label = "kokina_mouth_ctrl_y"
     )
+
+    // Gece uyuma (~4 sn nefes esnemesi + süzülen z harfleri); yalnızca SLEEPING modunda aktif.
+    LaunchedEffect(effectiveMood == KokinaMood.SLEEPING, isForeground, reduceMotion) {
+        if (effectiveMood != KokinaMood.SLEEPING || !isForeground || reduceMotion) {
+            sleepPhaseState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastFrameNanos == 0L) {
+                    0.016f
+                } else {
+                    ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                }
+                lastFrameNanos = frameNanos
+                sleepPhaseState.floatValue = (sleepPhaseState.floatValue + dt) % 144.0f
+            }
+        }
+    }
 
     // LTPO uyumlu göz kırpma: 3–5 sn rastgele aralıklarla bir kez kırpar, sonra tamamen uyur.
     LaunchedEffect(canBlink, isForeground) {
@@ -439,6 +465,7 @@ fun KokinaMascot(
     val beanieSnowPath = remember { Path() }
     val leftLeafSnowPath = remember { Path() }
     val rightLeafSnowPath = remember { Path() }
+    val zPath = remember { Path() }
 
     val tactile = LocalTactileColors.current
     val isLightTheme = tactile.background.red > 0.5f
@@ -447,7 +474,8 @@ fun KokinaMascot(
     val rottenSpotColor = Color(0xFF4F2020)
     val inkBlack = Color(0xFF14181C)
     val eyeWhite = Color(0xFFFFFFFF)
-    val snowFlakeColor = if (isLightTheme) Color(0xFF6B849E) else Color(0xFFF8FAFC)
+    val snowFlakeColor = if (isLightTheme) Color(0xFF476685) else Color(0xFFFFFFFF)
+    val sleepZColor = if (isLightTheme) Color(0xFF334155) else Color(0xFFE2E8F0)
     val snowAccumWhite = Color(0xFFFFFFFF)
     val snowAccumLightEdge = Color(0xFFCBD5E1)
     val beanieRed = Color(0xFFE11D2E)
@@ -465,8 +493,15 @@ fun KokinaMascot(
         val bodyTiltDeg = bodyTiltState.floatValue
         val leafSwingDeg = (leafSwingState.floatValue + gravityLeafState.floatValue).coerceIn(-38f, 38f)
         val eyeSwipeUnits = eyeSwipeState.floatValue
-        val snowDrawActive = snowFrameTick.longValue >= 0L && snowEnabled && !reduceMotion
+        // Koşulsuz DrawScope state okuması: 0 recomposition ile kesin 60 FPS draw invalidation.
+        val snowTick = snowFrameTick.longValue
+        val snowDrawActive = snowEnabled && !reduceMotion && snowTick >= 0L
         val snowAcc = if (snowDrawActive) snowEngine.snowAccumulation else 0f
+        val sleepPhase = sleepPhaseState.floatValue
+        val isSleeping = effectiveMood == KokinaMood.SLEEPING
+        val breathWave = if (isSleeping) sin(sleepPhase * (2f * PI.toFloat() / 4.0f)) else 0f
+        val sleepScaleY = if (isSleeping) 1f + 0.04f * breathWave else 1f
+        val sleepScaleX = if (isSleeping) 1f - 0.016f * breathWave else 1f
         val blink = if (canBlink) blinkAnim.value else 0f
         val orbitDegrees = eyeOrbitDegreesProvider()
 
@@ -571,13 +606,13 @@ fun KokinaMascot(
             }
         }
 
-        // 3, 4, 5. Gövde + Yüz (kaydırma ivmesiyle hafif eğim + squash-stretch)
+        // 3, 4, 5. Gövde + Yüz (kaydırma ivmesiyle hafif eğim + squash-stretch + SLEEPING nefes esnemesi)
         val squashAmt = abs(bodyTiltDeg) / 12f
-        val sx = 1f + (squashAmt * 0.045f)
-        val sy = 1f - (squashAmt * 0.035f)
+        val sx = (1f + (squashAmt * 0.045f)) * sleepScaleX
+        val sy = (1f - (squashAmt * 0.035f)) * sleepScaleY
 
         rotate(degrees = bodyTiltDeg, pivot = berryCenter) {
-            scale(scaleX = sx, scaleY = sy, pivot = berryCenter) {
+            scale(scaleX = sx, scaleY = sy, pivot = Offset(px(50f), px(72f))) {
                 val berryRadius = px(34f)
                 drawCircle(color = berryColor, radius = berryRadius, center = berryCenter)
 
@@ -730,13 +765,17 @@ fun KokinaMascot(
                         }
 
                         if (browIntensity > 0.02f) {
+                            // Kararlı kaşlar göz çemberinin üstünde konumlanır; gözler tamamen açık ve keskindir.
+                            val browAlpha = browIntensity.coerceIn(0f, 1f)
                             for (idx in 0..1) {
                                 val center = if (idx == 0) leftEyeCenter else rightEyeCenter
-                                val tilt = if (idx == 0) px(0.75f) else px(-0.75f)
+                                val outerX = if (idx == 0) center.x - px(8.0f) else center.x + px(8.0f)
+                                val innerX = if (idx == 0) center.x + px(6.8f) else center.x - px(6.8f)
+                                val baseY = center.y - px(13.2f)
                                 drawLine(
-                                    color = inkBlack.copy(alpha = browIntensity.coerceIn(0f, 1f)),
-                                    start = Offset(center.x - px(6.5f), center.y - px(4.4f) - tilt),
-                                    end = Offset(center.x + px(6.5f), center.y - px(4.4f) + tilt),
+                                    color = inkBlack.copy(alpha = browAlpha),
+                                    start = Offset(outerX, baseY - px(1.5f)),
+                                    end = Offset(innerX, baseY + px(1.2f)),
                                     strokeWidth = px(2.6f),
                                     cap = StrokeCap.Round
                                 )
@@ -860,14 +899,43 @@ fun KokinaMascot(
             }
         }
 
+        if (isSleeping) {
+            for (k in 0..2) {
+                val t = ((sleepPhase / 3.6f) + k * 0.333f) % 1f
+                val fadeIn = (t / 0.2f).coerceIn(0f, 1f)
+                val fadeOut = (1f - ((t - 0.55f) / 0.45f)).coerceIn(0f, 1f)
+                val zAlpha = (fadeIn * fadeOut * 0.9f).coerceIn(0f, 1f)
+                if (zAlpha > 0.01f) {
+                    val zx = px(74f + 21f * t) + sin(t * 2f * PI.toFloat()) * px(2.5f)
+                    val zy = px(22f - 30f * t)
+                    val zSize = px(4.2f + 2.2f * t)
+                    zPath.reset()
+                    zPath.moveTo(zx, zy)
+                    zPath.lineTo(zx + zSize, zy)
+                    zPath.lineTo(zx, zy + zSize)
+                    zPath.lineTo(zx + zSize, zy + zSize)
+                    drawPath(
+                        path = zPath,
+                        color = sleepZColor.copy(alpha = zAlpha),
+                        style = Stroke(
+                            width = px(1.8f),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+            }
+        }
+
         if (snowDrawActive && snowEngine.globalAlpha > 0.005f) {
-            val fieldSize = minOf(w, h) * 1.75f
+            val fieldSize = minOf(w, h) * 2.15f
             val fieldLeft = (w - fieldSize) * 0.5f
-            val fieldTop = (h - fieldSize) * 0.5f
+            val fieldTop = (h - fieldSize) * 0.54f - px(6f)
+            val baseContrast = if (isLightTheme) 0.92f else 0.95f
             for (i in 0 until snowEngine.maxParticles) {
                 val fu = snowEngine.u[i]
                 val fv = snowEngine.v[i]
-                val alpha = edgeFadeAlpha(fu, fv) * snowEngine.globalAlpha
+                val alpha = (edgeFadeAlpha(fu, fv) * snowEngine.globalAlpha * baseContrast).coerceIn(0f, 1f)
                 if (alpha > 0.005f) {
                     drawCircle(
                         color = snowFlakeColor.copy(alpha = alpha),

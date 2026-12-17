@@ -52,6 +52,7 @@ fun TaskCard(
 
     TactileCard(
         onClick = onEditClick,
+        onLongClick = onEditClick,
         modifier = modifier
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

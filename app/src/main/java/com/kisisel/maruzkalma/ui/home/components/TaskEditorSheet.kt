@@ -62,6 +62,8 @@ import com.kisisel.maruzkalma.domain.habit.HabitTrackingMode
 import com.kisisel.maruzkalma.domain.model.TaskType
 import com.kisisel.maruzkalma.domain.reminder.RoutineReminderConfig
 import com.kisisel.maruzkalma.domain.sync.ResolvedFriend
+import com.kisisel.maruzkalma.domain.sync.ResolvedSharedItem
+import com.kisisel.maruzkalma.domain.sync.SharedCompletionMatcher
 import com.kisisel.maruzkalma.ui.components.TactileCard
 import com.kisisel.maruzkalma.ui.components.TactileSegmentedControl
 import com.kisisel.maruzkalma.ui.theme.LocalSemanticColors
@@ -78,6 +80,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TaskEditorSheet(
     editingTask: TaskEntity?,
+    editingSharedItem: ResolvedSharedItem? = null,
     defaultType: TaskType = TaskType.ONE_TIME,
     graduationStatus: HabitGraduationStatus? = null,
     initialTrackingMode: HabitTrackingMode = HabitTrackingMode.AUTO,
@@ -102,15 +105,34 @@ fun TaskEditorSheet(
         partnerId: String,
         friendshipId: String
     ) -> Unit = { _, _, _, _ -> },
+    onUpdateShared: (
+        itemId: String,
+        title: String,
+        type: TaskType
+    ) -> Unit = { _, _, _ -> },
+    onDeleteShared: (String) -> Unit = {},
     onArchive: (Long) -> Unit
 ) {
     val context = LocalContext.current
     val tactile = LocalTactileColors.current
     val semantic = LocalSemanticColors.current
 
-    var title by remember(editingTask) { mutableStateOf(editingTask?.title ?: "") }
-    var type by remember(editingTask, defaultType) {
-        mutableStateOf(editingTask?.type ?: defaultType)
+    val isEditingShared = editingSharedItem != null
+    val sharedInitialType = if (editingSharedItem?.item?.itemType == SharedCompletionMatcher.ITEM_TYPE_ROUTINE) {
+        TaskType.DAILY_ROUTINE
+    } else {
+        TaskType.ONE_TIME
+    }
+
+    var title by remember(editingTask, editingSharedItem) {
+        mutableStateOf(editingTask?.title ?: editingSharedItem?.item?.title ?: "")
+    }
+    var type by remember(editingTask, editingSharedItem, defaultType) {
+        mutableStateOf(
+            editingTask?.type
+                ?: editingSharedItem?.let { sharedInitialType }
+                ?: defaultType
+        )
     }
     var resistanceScore by remember(editingTask) {
         mutableIntStateOf((editingTask?.resistanceScore ?: 5).coerceIn(1, 10))
@@ -173,9 +195,21 @@ fun TaskEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (editingTask == null) "Yeni Görev Ekle" else "Görevi Düzenle",
+                text = when {
+                    isEditingShared -> "Ortak Öğeyi Düzenle"
+                    editingTask == null -> "Yeni Görev Ekle"
+                    else -> "Görevi Düzenle"
+                },
                 style = MaterialTheme.typography.titleLarge
             )
+
+            if (editingSharedItem != null) {
+                Text(
+                    text = "Ortak: ${editingSharedItem.partnerDisplayName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tactile.onSurfaceVariant
+                )
+            }
 
             OutlinedTextField(
                 value = title,
@@ -205,7 +239,7 @@ fun TaskEditorSheet(
                 }
             }
 
-            if (editingTask == null && isSignedIn) {
+            if (!isEditingShared && editingTask == null && isSignedIn) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Paylaşım",
@@ -233,50 +267,51 @@ fun TaskEditorSheet(
                 }
             }
 
-            CircularResistanceDial(
-                score = resistanceScore,
-                onScoreChange = { resistanceScore = it }
-            )
+            if (!isEditingShared) {
+                CircularResistanceDial(
+                    score = resistanceScore,
+                    onScoreChange = { resistanceScore = it }
+                )
 
-            OutlinedTextField(
-                value = smallestStep,
-                onValueChange = { smallestStep = it },
-                label = { Text("En küçük ilk adım (opsiyonel)") },
-                placeholder = { Text("Örn. Sadece belgeyi aç, 1 satır yaz") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = { focusManager.clearFocus() }
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bringIntoViewRequester(stepBringIntoViewRequester)
-                    .onFocusEvent { focusState ->
-                        if (focusState.isFocused) {
-                            coroutineScope.launch {
-                                delay(180)
-                                stepBringIntoViewRequester.bringIntoView()
-                                actionsBringIntoViewRequester.bringIntoView()
+                OutlinedTextField(
+                    value = smallestStep,
+                    onValueChange = { smallestStep = it },
+                    label = { Text("En küçük ilk adım (opsiyonel)") },
+                    placeholder = { Text("Örn. Sadece belgeyi aç, 1 satır yaz") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = { focusManager.clearFocus() }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(stepBringIntoViewRequester)
+                        .onFocusEvent { focusState ->
+                            if (focusState.isFocused) {
+                                coroutineScope.launch {
+                                    delay(180)
+                                    stepBringIntoViewRequester.bringIntoView()
+                                    actionsBringIntoViewRequester.bringIntoView()
+                                }
                             }
                         }
-                    }
-            )
+                )
 
-            EditorSwitchRow(
-                title = "Off-Day Görevi",
-                subtitle = "Düşük enerjili günlerde görünür kalsın",
-                checked = isOffDayTask,
-                onCheckedChange = { isOffDayTask = it }
-            )
+                EditorSwitchRow(
+                    title = "Off-Day Görevi",
+                    subtitle = "Düşük enerjili günlerde görünür kalsın",
+                    checked = isOffDayTask,
+                    onCheckedChange = { isOffDayTask = it }
+                )
 
-            EditorSwitchRow(
-                title = "Haftanın Odak Maruz Bırakması",
-                subtitle = "Ana ekranın en üstünde sabit kart olarak durur",
-                checked = isWeeklyFocus,
-                onCheckedChange = { isWeeklyFocus = it }
-            )
+                EditorSwitchRow(
+                    title = "Haftanın Odak Maruz Bırakması",
+                    subtitle = "Ana ekranın en üstünde sabit kart olarak durur",
+                    checked = isWeeklyFocus,
+                    onCheckedChange = { isWeeklyFocus = it }
+                )
 
-            if (type == TaskType.DAILY_ROUTINE) {
+                if (type == TaskType.DAILY_ROUTINE) {
                 TactileCard(
                     cornerRadius = 14.dp,
                     contentPadding = PaddingValues(12.dp)
@@ -419,6 +454,7 @@ fun TaskEditorSheet(
                     }
                 }
             }
+            }
 
             Row(
                 modifier = Modifier
@@ -426,7 +462,14 @@ fun TaskEditorSheet(
                     .bringIntoViewRequester(actionsBringIntoViewRequester),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (editingTask != null) {
+                if (editingSharedItem != null) {
+                    OutlinedButton(
+                        onClick = { onDeleteShared(editingSharedItem.item.id) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Sil")
+                    }
+                } else if (editingTask != null) {
                     OutlinedButton(
                         onClick = { onArchive(editingTask.id) },
                         modifier = Modifier.weight(1f)
@@ -437,8 +480,11 @@ fun TaskEditorSheet(
 
                 Button(
                     onClick = {
+                        val sharedTarget = editingSharedItem
                         val partner = selectedFriend
-                        if (editingTask == null && partner != null) {
+                        if (sharedTarget != null) {
+                            onUpdateShared(sharedTarget.item.id, title, type)
+                        } else if (editingTask == null && partner != null) {
                             onSaveShared(
                                 title,
                                 type,
@@ -467,7 +513,7 @@ fun TaskEditorSheet(
                     enabled = title.trim().isNotEmpty(),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (editingTask == null) "Ekle" else "Kaydet")
+                    Text(if (editingTask == null && !isEditingShared) "Ekle" else "Kaydet")
                 }
             }
         }

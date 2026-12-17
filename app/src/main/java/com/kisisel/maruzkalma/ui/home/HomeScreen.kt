@@ -1,17 +1,14 @@
 ﻿package com.kisisel.maruzkalma.ui.home
 
 import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.PredictiveBackHandler
@@ -21,9 +18,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -64,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +93,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kisisel.maruzkalma.data.local.entity.TaskEntity
+import com.kisisel.maruzkalma.domain.focus.FocusPhase
 import com.kisisel.maruzkalma.domain.mascot.AccelerometerMotionFilter
 import com.kisisel.maruzkalma.domain.mascot.KokinaMoodResolver
 import com.kisisel.maruzkalma.domain.model.LogStatus
@@ -182,6 +184,7 @@ fun HomeScreen(
 
     var isSystemRestricted by remember { mutableStateOf(isSystemMotionRestricted(context)) }
     var currentHour by remember { mutableIntStateOf(ZonedDateTime.now().hour) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val gravityTargetDegState = remember { mutableFloatStateOf(0f) }
     val shakeSignalState = remember { mutableIntStateOf(0) }
     val mascotWakeSignalState = remember { mutableIntStateOf(0) }
@@ -190,10 +193,13 @@ fun HomeScreen(
         while (isActive) {
             val now = ZonedDateTime.now()
             currentHour = now.hour
-            val nextHour = now.truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1)
-            val waitMs = Duration.between(now, nextHour).toMillis().coerceIn(5_000L, 3_600_000L)
-            delay(waitMs + 250L)
+            nowMillis = System.currentTimeMillis()
+            delay(60_000L)
         }
+    }
+
+    LaunchedEffect(activeFocus) {
+        nowMillis = System.currentTimeMillis()
     }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -208,22 +214,10 @@ fun HomeScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         isSystemRestricted = isSystemMotionRestricted(context)
         currentHour = ZonedDateTime.now().hour
+        nowMillis = System.currentTimeMillis()
         coroutineScope.launch {
             eyeOrbitAnim.snapTo(0f)
             backProgressAnim.snapTo(0f)
-        }
-    }
-
-    DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                isSystemRestricted = isSystemMotionRestricted(context)
-            }
-        }
-        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
-        context.registerReceiver(receiver, filter)
-        onDispose {
-            runCatching { context.unregisterReceiver(receiver) }
         }
     }
 
@@ -370,6 +364,10 @@ fun HomeScreen(
                             .graphicsLayer { clip = false },
                         contentAlignment = Alignment.CenterStart
                     ) {
+                        val localFocusActive = activeFocus != null &&
+                            !activeFocus.isPaused &&
+                            activeFocus.phase == FocusPhase.FOCUS &&
+                            activeFocus.endTimeMillis > nowMillis
                         KokinaMascot(
                             mood = if (frogCheer) {
                                 KokinaMood.PROUD
@@ -378,7 +376,11 @@ fun HomeScreen(
                                     hourOfDay = currentHour,
                                     dailyPoints = state.todayScore,
                                     dailyTarget = state.dailyScoreTarget,
-                                    isOffDay = state.isOffDayMode
+                                    isOffDay = state.isOffDayMode,
+                                    isFocusActive = localFocusActive,
+                                    lastActiveAtIso = state.myProfile?.lastActiveAt,
+                                    focusEndsAtIso = state.myProfile?.focusEndsAt,
+                                    nowMillis = nowMillis
                                 )
                             },
                             modifier = Modifier
@@ -587,10 +589,10 @@ fun HomeScreen(
                                 onCompleteClick = viewModel::openDirectComplete,
                                 onSkipClick = viewModel::openSkipFlow,
                                 onEditClick = viewModel::openEditTaskEditor,
+                                onEditSharedItem = viewModel::openEditSharedItemEditor,
                                 onCompleteSharedItem = viewModel::completeSharedItem,
                                 onSkipSharedItem = viewModel::skipSharedItem,
-                                onClearSharedItemStatus = viewModel::clearSharedItemStatus,
-                                onDeleteSharedItem = viewModel::deleteSharedItem
+                                onClearSharedItemStatus = viewModel::clearSharedItemStatus
                             )
 
                             1 -> TaskListPage(
@@ -607,10 +609,10 @@ fun HomeScreen(
                                 onCompleteClick = viewModel::openDirectComplete,
                                 onSkipClick = viewModel::openSkipFlow,
                                 onEditClick = viewModel::openEditTaskEditor,
+                                onEditSharedItem = viewModel::openEditSharedItemEditor,
                                 onCompleteSharedItem = viewModel::completeSharedItem,
                                 onSkipSharedItem = viewModel::skipSharedItem,
-                                onClearSharedItemStatus = viewModel::clearSharedItemStatus,
-                                onDeleteSharedItem = viewModel::deleteSharedItem
+                                onClearSharedItemStatus = viewModel::clearSharedItemStatus
                             )
 
                             2 -> OdakTabContent(
@@ -638,6 +640,7 @@ fun HomeScreen(
                                 outgoingRequests = state.outgoingFriendRequests,
                                 currentDateKey = state.currentDateKey,
                                 currentHour = currentHour,
+                                nowMillis = nowMillis,
                                 isBusy = state.isSocialBusy,
                                 onSendFriendRequest = viewModel::sendFriendRequest,
                                 onAcceptRequest = viewModel::acceptFriendRequest,
@@ -702,6 +705,7 @@ fun HomeScreen(
     state.editorFlow?.let { flow ->
         TaskEditorSheet(
             editingTask = flow.editingTask,
+            editingSharedItem = flow.editingSharedItem,
             defaultType = flow.defaultType,
             graduationStatus = flow.graduationStatus,
             initialTrackingMode = flow.trackingMode,
@@ -730,6 +734,17 @@ fun HomeScreen(
                     partnerId = partnerId,
                     friendshipId = friendshipId
                 )
+            },
+            onUpdateShared = { itemId, title, type ->
+                viewModel.updateSharedItem(
+                    itemId = itemId,
+                    title = title,
+                    type = type
+                )
+            },
+            onDeleteShared = { itemId ->
+                viewModel.dismissEditor()
+                viewModel.deleteSharedItem(itemId)
             },
             onArchive = viewModel::archiveTask
         )
@@ -1017,15 +1032,15 @@ private fun TaskListPage(
     onCompleteClick: (TaskEntity) -> Unit,
     onSkipClick: (TaskEntity) -> Unit,
     onEditClick: (TaskEntity) -> Unit,
+    onEditSharedItem: (ResolvedSharedItem) -> Unit,
     onCompleteSharedItem: (ResolvedSharedItem) -> Unit,
     onSkipSharedItem: (ResolvedSharedItem) -> Unit,
-    onClearSharedItemStatus: (ResolvedSharedItem) -> Unit,
-    onDeleteSharedItem: (String) -> Unit
+    onClearSharedItemStatus: (ResolvedSharedItem) -> Unit
 ) {
     val tactile = LocalTactileColors.current
     val semantic = LocalSemanticColors.current
     val context = LocalContext.current
-    var pendingDeleteShared by remember { mutableStateOf<ResolvedSharedItem?>(null) }
+    var pendingSkipShared by remember { mutableStateOf<ResolvedSharedItem?>(null) }
 
     val pendingShared = sharedItems.filter { !it.myHandled }
     val handledShared = sharedItems.filter {
@@ -1148,8 +1163,8 @@ private fun TaskListPage(
                         item = shared,
                         tab = tab,
                         onCompleteClick = { onCompleteSharedItem(shared) },
-                        onSkipClick = { onSkipSharedItem(shared) },
-                        onRequestDelete = { pendingDeleteShared = shared },
+                        onRequestSkip = { pendingSkipShared = shared },
+                        onEditClick = { onEditSharedItem(shared) },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -1189,6 +1204,7 @@ private fun TaskListPage(
                     HandledSharedRow(
                         item = shared,
                         onUndoClick = { onClearSharedItemStatus(shared) },
+                        onEditClick = { onEditSharedItem(shared) },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -1201,6 +1217,7 @@ private fun TaskListPage(
                 ) { item ->
                     HandledTaskRow(
                         item = item,
+                        onEditClick = { onEditClick(item.task) },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -1208,26 +1225,25 @@ private fun TaskListPage(
         }
     }
 
-    pendingDeleteShared?.let { target ->
+    pendingSkipShared?.let { target ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteShared = null },
-            title = { Text("Ortak öğeyi sil?") },
+            onDismissRequest = { pendingSkipShared = null },
+            title = { Text("Bugün pas geç?") },
             text = {
-                Text("\"${target.item.title}\" ortak listesinden kaldırılacak.")
+                Text("\"${target.item.title}\" bugün için pas geçildi olarak işaretlenecek.")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val id = target.item.id
-                        pendingDeleteShared = null
-                        onDeleteSharedItem(id)
+                        pendingSkipShared = null
+                        onSkipSharedItem(target)
                     }
                 ) {
-                    Text("Sil")
+                    Text("Pas Geç")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteShared = null }) {
+                TextButton(onClick = { pendingSkipShared = null }) {
                     Text("Vazgeç")
                 }
             }
@@ -1240,8 +1256,8 @@ private fun SharedTaskCard(
     item: ResolvedSharedItem,
     tab: HomeTab,
     onCompleteClick: () -> Unit,
-    onSkipClick: () -> Unit,
-    onRequestDelete: () -> Unit,
+    onRequestSkip: () -> Unit,
+    onEditClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
@@ -1254,93 +1270,99 @@ private fun SharedTaskCard(
     }
 
     TactileCard(
-        onClick = onRequestDelete,
+        onClick = null,
+        onLongClick = onEditClick,
         modifier = modifier
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Text(
                     text = item.item.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = tactile.onSurface,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 4.dp)
                 )
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                MiniPartnerKokina(
-                    isLit = item.partnerCompleted,
-                    modifier = Modifier.size(30.dp)
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    MiniPartnerKokina(
+                        isLit = item.partnerCompleted,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+                            .clickable(onClick = onRequestSkip),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Pas",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tactile.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            TactileButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    onCompleteClick()
+                },
+                variant = TactileButtonVariant.ACCENT,
+                accentFillOverride = accentFill,
+                accentEdgeOverride = accentEdge,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                TactileButton(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        onCompleteClick()
-                    },
-                    variant = TactileButtonVariant.ACCENT,
-                    accentFillOverride = accentFill,
-                    accentEdgeOverride = accentEdge,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = KokinaIcons.Check,
-                        contentDescription = null,
-                        tint = onAccent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Tik",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = onAccent
-                    )
-                }
-
-                TactileButton(
-                    onClick = onSkipClick,
-                    variant = TactileButtonVariant.SECONDARY,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "Pas",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tactile.onSurface
-                    )
-                }
+                Icon(
+                    imageVector = KokinaIcons.Check,
+                    contentDescription = null,
+                    tint = onAccent,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Tik",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = onAccent
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HandledSharedRow(
     item: ResolvedSharedItem,
     onUndoClick: () -> Unit,
+    onEditClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = tactile.surfaceVariant.copy(alpha = 0.7f),
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onUndoClick)
+            .combinedClickable(
+                onClick = onUndoClick,
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onEditClick()
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1370,16 +1392,27 @@ private fun HandledSharedRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HandledTaskRow(
     item: TodayHandledTask,
+    onEditClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tactile = LocalTactileColors.current
+    val view = LocalView.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = tactile.surfaceVariant.copy(alpha = 0.7f),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onEditClick()
+                }
+            )
     ) {
         Row(
             modifier = Modifier

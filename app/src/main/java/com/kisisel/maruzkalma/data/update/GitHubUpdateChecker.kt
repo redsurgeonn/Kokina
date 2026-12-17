@@ -9,10 +9,15 @@ import com.kisisel.maruzkalma.worker.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 sealed interface UpdateCheckResult {
@@ -21,6 +26,12 @@ sealed interface UpdateCheckResult {
     data object SkippedThrottle : UpdateCheckResult
     data class Failure(val message: String) : UpdateCheckResult
 }
+
+data class ResolvedAndroidRelease(
+    val tag: String,
+    val releaseUrl: String,
+    val apkDownloadUrl: String
+)
 
 /**
  * Yalnızca uygulama açıldığında (veya Ayarlar'dan manuel tetiklendiğinde) çalışır.
@@ -34,8 +45,6 @@ class GitHubUpdateChecker(
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
-
     suspend fun checkForUpdates(force: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val cache = preferencesRepository.getPreferencesOnce().updateCache
@@ -49,7 +58,7 @@ class GitHubUpdateChecker(
         }
 
         val reqBuilder = Request.Builder()
-            .url(LATEST_RELEASE_URL)
+            .url(RELEASES_LIST_URL)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "Kokina-Android/${BuildConfig.VERSION_NAME}")
 
@@ -69,33 +78,28 @@ class GitHubUpdateChecker(
                     }
                 }
 
-                if (resp.code == 403 || resp.code == 429) {
-                    val fallback = fetchLatestReleaseViaRedirectHead()
-                    if (fallback != null) {
-                        return@use handleResolvedRelease(
-                            tag = fallback.first,
-                            url = fallback.second,
-                            newEtag = "",
-                            cache = cache,
-                            now = now
-                        )
-                    }
-                    return@use UpdateCheckResult.Failure("Güncelleme kontrolü başarısız (HTTP ${resp.code}).")
-                }
-
                 if (!resp.isSuccessful) {
                     return@use UpdateCheckResult.Failure("Güncelleme kontrolü başarısız (HTTP ${resp.code}).")
                 }
 
                 val body = resp.body?.string().orEmpty()
-                val root = json.parseToJsonElement(body).jsonObject
-                val tag = root["tag_name"]?.jsonPrimitive?.content.orEmpty().trim()
-                val url = root["html_url"]?.jsonPrimitive?.content.orEmpty().trim()
                 val newEtag = resp.header("ETag").orEmpty()
+                val resolved = selectLatestAndroidRelease(body)
+                if (resolved == null) {
+                    preferencesRepository.setUpdateCache(
+                        cache.copy(
+                            lastUpdateCheckMillis = now,
+                            latestReleaseTag = "",
+                            latestReleaseUrl = "",
+                            releaseEtag = newEtag.ifBlank { cache.releaseEtag }
+                        )
+                    )
+                    return@use UpdateCheckResult.UpToDate
+                }
 
                 handleResolvedRelease(
-                    tag = tag,
-                    url = url,
+                    tag = resolved.tag,
+                    url = resolved.releaseUrl,
                     newEtag = newEtag,
                     cache = cache,
                     now = now
@@ -141,33 +145,53 @@ class GitHubUpdateChecker(
         }
     }
 
-    private fun fetchLatestReleaseViaRedirectHead(): Pair<String, String>? {
-        val noRedirectClient = httpClient.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-        val request = Request.Builder()
-            .url(LATEST_RELEASE_WEB_URL)
-            .head()
-            .header("User-Agent", "Kokina-Android/${BuildConfig.VERSION_NAME}")
-            .build()
-        return runCatching {
-            noRedirectClient.newCall(request).execute().use { resp ->
-                if (resp.code in 300..399) {
-                    parseTagFromRedirectLocation(resp.header("Location"))
-                } else {
-                    null
-                }
-            }
-        }.getOrNull()
-    }
-
     companion object {
-        const val LATEST_RELEASE_URL = "https://api.github.com/repos/redsurgeonn/Kokina/releases/latest"
+        private val json = Json { ignoreUnknownKeys = true }
+
+        const val RELEASES_LIST_URL = "https://api.github.com/repos/redsurgeonn/Kokina/releases?per_page=10"
         const val LATEST_RELEASE_WEB_URL = "https://github.com/redsurgeonn/Kokina/releases/latest"
         private const val GITHUB_HOST = "https://github.com"
         private const val RELEASES_TAG_SEGMENT = "/releases/tag/"
         private const val THROTTLE_MS = 30L * 60L * 1000L
+
+        fun selectLatestAndroidRelease(releasesJson: String): ResolvedAndroidRelease? {
+            if (releasesJson.isBlank()) return null
+            val array = runCatching { json.parseToJsonElement(releasesJson).jsonArray }
+                .getOrNull() ?: return null
+
+            var best: ResolvedAndroidRelease? = null
+            for (element in array) {
+                val obj = element as? JsonObject ?: continue
+                val isDraft = obj["draft"]?.jsonPrimitive?.booleanOrNull == true
+                val isPrerelease = obj["prerelease"]?.jsonPrimitive?.booleanOrNull == true
+                if (isDraft || isPrerelease) continue
+
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val releaseUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (tag.isEmpty() || releaseUrl.isEmpty()) continue
+
+                val assets = obj["assets"] as? JsonArray ?: continue
+                val apkAsset = assets.firstNotNullOfOrNull { assetEl ->
+                    val assetObj = assetEl as? JsonObject ?: return@firstNotNullOfOrNull null
+                    val name = assetObj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val downloadUrl = assetObj["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (name.lowercase(Locale.US).endsWith(".apk") && downloadUrl.isNotEmpty()) {
+                        downloadUrl
+                    } else {
+                        null
+                    }
+                } ?: continue
+
+                if (best == null || VersionComparator.compare(tag, best.tag) > 0) {
+                    best = ResolvedAndroidRelease(
+                        tag = tag,
+                        releaseUrl = releaseUrl,
+                        apkDownloadUrl = apkAsset
+                    )
+                }
+            }
+            return best
+        }
 
         fun parseTagFromRedirectLocation(location: String?): Pair<String, String>? {
             val raw = location?.trim().orEmpty()

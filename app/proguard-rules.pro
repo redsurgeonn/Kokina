@@ -14,12 +14,14 @@
 -keepclassmembers class <1> {
     static <1>$Companion Companion;
 }
+-keep,includedescriptorclasses class com.kisisel.maruzkalma.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.data.backup.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.model.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.sync.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.focus.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.evaluation.**$$serializer { *; }
 -keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.reminder.**$$serializer { *; }
+-keep,includedescriptorclasses class com.kisisel.maruzkalma.domain.update.**$$serializer { *; }
 -keepclassmembers class com.kisisel.maruzkalma.data.backup.** {
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
@@ -41,6 +43,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class com.kisisel.maruzkalma.domain.reminder.** {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers class com.kisisel.maruzkalma.domain.update.** {
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
 }

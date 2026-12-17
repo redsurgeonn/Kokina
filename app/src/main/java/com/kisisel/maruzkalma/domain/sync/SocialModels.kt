@@ -36,6 +36,8 @@ data class UserProfile(
     val isOffDay: Boolean = false,
     val statsDate: String = "",
     val updatedAt: String = "",
+    val lastActiveAt: String = "",
+    val focusEndsAt: String = "",
     val mascotConfig: MascotConfig = MascotConfig()
 )
 
@@ -351,6 +353,29 @@ object SharedCompletionMatcher {
         return if (item.ownerId != myUserId) item.ownerId else item.partnerId
     }
 
+    fun nextStatusForPrimaryToggle(current: SharedCompletionStatus): String? {
+        return if (current == SharedCompletionStatus.PENDING) STATUS_DONE else null
+    }
+
+    fun nextStatusForExplicitSkip(): String = STATUS_SKIPPED
+
+    fun updateLocalSharedItem(
+        items: List<SharedItemRecord>,
+        itemId: String,
+        title: String,
+        itemType: String
+    ): List<SharedItemRecord> {
+        val cleanedTitle = title.trim()
+        if (cleanedTitle.isEmpty()) return items
+        return items.map { item ->
+            if (item.id == itemId) {
+                item.copy(title = cleanedTitle, itemType = itemType)
+            } else {
+                item
+            }
+        }
+    }
+
     fun setLocalStatus(
         completions: List<SharedCompletionRecord>,
         itemId: String,
@@ -488,6 +513,8 @@ object SocialJsonParser {
         val isOffDay = obj.boolVal("is_off_day", "isOffDay") ?: false
         val statsDate = obj.str("stats_date", "statsDate").orEmpty()
         val updatedAt = obj.str("updated_at", "updatedAt").orEmpty()
+        val lastActiveAt = obj.str("last_active_at", "lastActiveAt").orEmpty()
+        val focusEndsAt = obj.str("focus_ends_at", "focusEndsAt").orEmpty()
         val mascotConfig = parseMascotConfig(obj["mascot_config"] ?: obj["mascotConfig"])
         return UserProfile(
             id = id,
@@ -498,6 +525,8 @@ object SocialJsonParser {
             isOffDay = isOffDay,
             statsDate = statsDate,
             updatedAt = updatedAt,
+            lastActiveAt = lastActiveAt,
+            focusEndsAt = focusEndsAt,
             mascotConfig = mascotConfig
         )
     }

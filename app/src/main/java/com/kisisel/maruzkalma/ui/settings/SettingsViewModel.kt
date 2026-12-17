@@ -39,6 +39,7 @@ class SettingsViewModel(
 
     private val transientState = MutableStateFlow(TransientState())
     private var otpCountdownJob: Job? = null
+    private var recoveryCountdownJob: Job? = null
 
     init {
         socialRepository.triggerRefreshAsync()
@@ -72,6 +73,8 @@ class SettingsViewModel(
             outgoingFriendRequests = SharedCompletionMatcher.resolveOutgoingRequests(social, myUid),
             pendingOtpEmail = transient.pendingOtpEmail,
             otpResendCountdownSec = transient.otpResendCountdownSec,
+            pendingRecoveryEmail = transient.pendingRecoveryEmail,
+            recoveryResendCountdownSec = transient.recoveryResendCountdownSec,
             updateCache = prefs.updateCache,
             isBusy = transient.isBusy,
             snackbarMessage = transient.snackbarMessage,
@@ -261,6 +264,100 @@ class SettingsViewModel(
         transientState.update { it.copy(pendingOtpEmail = null) }
     }
 
+    fun requestPasswordRecovery(email: String) {
+        val cleaned = email.trim()
+        if (cleaned.isBlank()) {
+            showMessage("Geçerli bir e-posta adresi gir.")
+            return
+        }
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = syncManager.requestPasswordRecovery(cleaned)
+            res.fold(
+                onSuccess = {
+                    startRecoveryResendCountdown()
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingRecoveryEmail = cleaned,
+                            snackbarMessage = "E-postana 6 haneli şifre sıfırlama kodu gönderildi."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = err.message ?: "Şifre sıfırlama kodu gönderilemedi."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun resendPasswordRecoveryCode() {
+        val email = transientState.value.pendingRecoveryEmail ?: return
+        if (transientState.value.recoveryResendCountdownSec > 0) return
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val res = syncManager.requestPasswordRecovery(email)
+            res.fold(
+                onSuccess = {
+                    startRecoveryResendCountdown()
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = "6 haneli sıfırlama kodu tekrar gönderildi."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    transientState.update {
+                        it.copy(
+                            isBusy = false,
+                            snackbarMessage = err.message ?: "Kod tekrar gönderilemedi."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun completePasswordRecovery(code: String, newPassword: String) {
+        val email = transientState.value.pendingRecoveryEmail ?: return
+        viewModelScope.launch {
+            transientState.update { it.copy(isBusy = true) }
+            val result = syncManager.verifyRecoveryOtpAndResetPassword(
+                email = email,
+                token = code,
+                newPassword = newPassword
+            )
+            if (result is SyncResult.Success) {
+                stopRecoveryResendCountdown()
+                socialRepository.refreshAll()
+                transientState.update {
+                    it.copy(
+                        isBusy = false,
+                        pendingRecoveryEmail = null,
+                        snackbarMessage = "Şifren güncellendi ve hesabına giriş yapıldı."
+                    )
+                }
+            } else {
+                val msg = when (result) {
+                    is SyncResult.Failure -> result.message
+                    else -> "Şifre güncellenemedi."
+                }
+                transientState.update { it.copy(isBusy = false, snackbarMessage = msg) }
+            }
+        }
+    }
+
+    fun cancelPasswordRecovery() {
+        stopRecoveryResendCountdown()
+        transientState.update { it.copy(pendingRecoveryEmail = null) }
+    }
+
     fun sendFriendRequest(code: String) {
         viewModelScope.launch {
             transientState.update { it.copy(isBusy = true) }
@@ -300,11 +397,13 @@ class SettingsViewModel(
     fun signOutSupabase() {
         viewModelScope.launch {
             stopOtpResendCountdown()
+            stopRecoveryResendCountdown()
             syncManager.signOutSupabase()
             socialRepository.clearLocalCache()
             transientState.update {
                 it.copy(
                     pendingOtpEmail = null,
+                    pendingRecoveryEmail = null,
                     snackbarMessage = "Hesaptan çıkış yapıldı; yerel verilerin korundu."
                 )
             }
@@ -340,6 +439,23 @@ class SettingsViewModel(
         otpCountdownJob?.cancel()
         otpCountdownJob = null
         transientState.update { it.copy(otpResendCountdownSec = 0) }
+    }
+
+    private fun startRecoveryResendCountdown() {
+        recoveryCountdownJob?.cancel()
+        recoveryCountdownJob = viewModelScope.launch {
+            for (sec in 60 downTo 1) {
+                transientState.update { it.copy(recoveryResendCountdownSec = sec) }
+                delay(1_000L)
+            }
+            transientState.update { it.copy(recoveryResendCountdownSec = 0) }
+        }
+    }
+
+    private fun stopRecoveryResendCountdown() {
+        recoveryCountdownJob?.cancel()
+        recoveryCountdownJob = null
+        transientState.update { it.copy(recoveryResendCountdownSec = 0) }
     }
 
     fun checkUpdatesManually() {
@@ -458,6 +574,8 @@ class SettingsViewModel(
         val isBusy: Boolean = false,
         val snackbarMessage: String? = null,
         val pendingOtpEmail: String? = null,
-        val otpResendCountdownSec: Int = 0
+        val otpResendCountdownSec: Int = 0,
+        val pendingRecoveryEmail: String? = null,
+        val recoveryResendCountdownSec: Int = 0
     )
 }

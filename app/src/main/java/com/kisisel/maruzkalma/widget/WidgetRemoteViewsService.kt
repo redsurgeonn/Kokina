@@ -91,25 +91,20 @@ private class DoableRemoteViewsFactory(
         if (row.isShared) {
             val sharedId = row.sharedItemId.orEmpty()
             val sharedType = row.sharedItemType ?: SharedCompletionMatcher.ITEM_TYPE_TASK
-            val nextStatus = if (row.isHandled) null else SharedCompletionMatcher.STATUS_DONE
 
             val toggleSharedFillIn = Intent().apply {
-                putExtra(BaseDoableWidgetProvider.EXTRA_CLICK_KIND, BaseDoableWidgetProvider.CLICK_SHARED_STATUS)
+                putExtra(BaseDoableWidgetProvider.EXTRA_CLICK_KIND, BaseDoableWidgetProvider.CLICK_SHARED_TOGGLE_DONE)
                 putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_ITEM_ID, sharedId)
                 putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_ITEM_TYPE, sharedType)
-                if (nextStatus != null) {
-                    putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_TARGET_STATUS, nextStatus)
-                }
             }
             views.setOnClickFillInIntent(R.id.widget_item_check, toggleSharedFillIn)
 
             if (!row.isHandled) {
                 views.setViewVisibility(R.id.widget_item_skip, View.VISIBLE)
                 val skipFillIn = Intent().apply {
-                    putExtra(BaseDoableWidgetProvider.EXTRA_CLICK_KIND, BaseDoableWidgetProvider.CLICK_SHARED_STATUS)
+                    putExtra(BaseDoableWidgetProvider.EXTRA_CLICK_KIND, BaseDoableWidgetProvider.CLICK_SHARED_SKIP)
                     putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_ITEM_ID, sharedId)
                     putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_ITEM_TYPE, sharedType)
-                    putExtra(BaseDoableWidgetProvider.EXTRA_SHARED_TARGET_STATUS, SharedCompletionMatcher.STATUS_SKIPPED)
                 }
                 views.setOnClickFillInIntent(R.id.widget_item_skip, skipFillIn)
             } else {

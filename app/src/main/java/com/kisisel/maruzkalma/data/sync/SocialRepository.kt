@@ -24,9 +24,17 @@ class SocialRepository(
     private val refreshMutex = Mutex()
     private var realtimeDebounceJob: Job? = null
     private var profileStatsSyncJob: Job? = null
+    private var activitySyncJob: Job? = null
+    private var focusSyncJob: Job? = null
 
     @Volatile
     private var lastSyncedStatsSignature: String? = null
+
+    @Volatile
+    private var lastActivityPushedMs: Long = 0L
+
+    @Volatile
+    private var lastLocalActivityUpdatedMs: Long = 0L
 
     private val _socialState = MutableStateFlow(cacheStore.readSync())
     val socialState: StateFlow<SocialCacheState> = _socialState.asStateFlow()
@@ -137,8 +145,100 @@ class SocialRepository(
     suspend fun clearLocalCache() {
         profileStatsSyncJob?.cancel()
         profileStatsSyncJob = null
+        activitySyncJob?.cancel()
+        activitySyncJob = null
+        focusSyncJob?.cancel()
+        focusSyncJob = null
         lastSyncedStatsSignature = null
+        lastActivityPushedMs = 0L
+        lastLocalActivityUpdatedMs = 0L
         commitState(SocialCacheState())
+    }
+
+    fun touchLastActiveDebounced(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val nowIso = Instant.ofEpochMilli(now).toString()
+
+        if (force || (now - lastLocalActivityUpdatedMs) >= 15_000L) {
+            lastLocalActivityUpdatedMs = now
+            val prev = _socialState.value
+            val myProfile = prev.myProfile
+            if (myProfile != null && myProfile.id.isNotBlank()) {
+                val updated = myProfile.copy(lastActiveAt = nowIso)
+                val updatedMap = prev.profilesById.toMutableMap().apply {
+                    put(myProfile.id, updated)
+                }
+                _socialState.value = prev.copy(myProfile = updated, profilesById = updatedMap)
+            }
+        }
+
+        if (!force && (now - lastActivityPushedMs) < 30_000L) return
+
+        activitySyncJob?.cancel()
+        activitySyncJob = scope.launch {
+            delay(1_500L)
+            val config = syncManager.getFreshSupabaseConfig() ?: return@launch
+            val pushNow = System.currentTimeMillis()
+            if (!force && (pushNow - lastActivityPushedMs) < 30_000L) return@launch
+            val pushIso = Instant.ofEpochMilli(pushNow).toString()
+            val res = socialClient.updateOwnProfilePresence(
+                rawUrl = config.projectUrl,
+                publishableKey = config.publishableKey,
+                accessToken = config.accessToken,
+                userId = config.userId,
+                lastActiveAtIso = pushIso,
+                focusEndsAtIso = null,
+                updateFocusEndsAt = false
+            )
+            if (res.isSuccess) {
+                lastActivityPushedMs = pushNow
+                val prev = _socialState.value
+                val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
+                if (baseProfile != null) {
+                    val updated = baseProfile.copy(lastActiveAt = pushIso)
+                    val updatedMap = prev.profilesById.toMutableMap().apply {
+                        put(config.userId, updated)
+                    }
+                    commitState(prev.copy(myProfile = updated, profilesById = updatedMap))
+                }
+            }
+        }
+    }
+
+    fun syncFocusEndsAt(focusEndsAtMillis: Long?) {
+        val now = System.currentTimeMillis()
+        val nowIso = Instant.ofEpochMilli(now).toString()
+        val focusIso = focusEndsAtMillis?.let { Instant.ofEpochMilli(it).toString() }
+
+        focusSyncJob?.cancel()
+        focusSyncJob = scope.launch {
+            val config = syncManager.getFreshSupabaseConfig() ?: return@launch
+            val prev = _socialState.value
+            val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
+            if (baseProfile != null) {
+                val updated = baseProfile.copy(
+                    focusEndsAt = focusIso.orEmpty(),
+                    lastActiveAt = nowIso
+                )
+                val updatedMap = prev.profilesById.toMutableMap().apply {
+                    put(config.userId, updated)
+                }
+                commitState(prev.copy(myProfile = updated, profilesById = updatedMap))
+            }
+
+            val res = socialClient.updateOwnProfilePresence(
+                rawUrl = config.projectUrl,
+                publishableKey = config.publishableKey,
+                accessToken = config.accessToken,
+                userId = config.userId,
+                lastActiveAtIso = nowIso,
+                focusEndsAtIso = focusIso,
+                updateFocusEndsAt = true
+            )
+            if (res.isSuccess) {
+                lastActivityPushedMs = now
+            }
+        }
     }
 
     fun scheduleDebouncedProfileStatsSync(
@@ -181,10 +281,12 @@ class SocialRepository(
             dailyTarget = normalizedTarget,
             isOffDay = isOffDay,
             statsDate = statsDate,
-            updatedAtIso = updatedAtIso
+            updatedAtIso = updatedAtIso,
+            lastActiveAtIso = updatedAtIso
         )
         if (res.isSuccess) {
             lastSyncedStatsSignature = signature
+            lastActivityPushedMs = System.currentTimeMillis()
             val prev = _socialState.value
             val baseProfile = prev.myProfile ?: prev.profilesById[config.userId]
             if (baseProfile != null) {
@@ -193,7 +295,8 @@ class SocialRepository(
                     dailyTarget = normalizedTarget,
                     isOffDay = isOffDay,
                     statsDate = statsDate,
-                    updatedAt = updatedAtIso
+                    updatedAt = updatedAtIso,
+                    lastActiveAt = updatedAtIso
                 )
                 val updatedMap = prev.profilesById.toMutableMap().apply {
                     put(config.userId, updatedProfile)
@@ -281,6 +384,42 @@ class SocialRepository(
             title = title,
             itemType = itemType
         ).map {
+            refreshAll()
+        }
+    }
+
+    suspend fun updateSharedItem(
+        itemId: String,
+        title: String,
+        itemType: String
+    ): Result<Unit> {
+        val cleaned = title.trim()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Başlık boş olamaz."))
+        }
+        val config = syncManager.getFreshSupabaseConfig()
+            ?: return Result.failure(IllegalStateException("Ortak öğeyi düzenlemek için giriş yap."))
+        val previous = _socialState.value
+        val optimistic = previous.copy(
+            sharedItems = SharedCompletionMatcher.updateLocalSharedItem(
+                items = previous.sharedItems,
+                itemId = itemId,
+                title = cleaned,
+                itemType = itemType
+            )
+        )
+        commitState(optimistic)
+
+        return socialClient.updateSharedItem(
+            rawUrl = config.projectUrl,
+            publishableKey = config.publishableKey,
+            accessToken = config.accessToken,
+            itemId = itemId,
+            title = cleaned,
+            itemType = itemType
+        ).onFailure {
+            commitState(previous)
+        }.onSuccess {
             refreshAll()
         }
     }

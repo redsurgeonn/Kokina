@@ -109,16 +109,28 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
             return
         }
 
-        if (clickKind == CLICK_SHARED_STATUS) {
+        if (clickKind == CLICK_SHARED_TOGGLE_DONE || clickKind == CLICK_SHARED_SKIP || clickKind == CLICK_SHARED_STATUS) {
             val itemId = intent.getStringExtra(EXTRA_SHARED_ITEM_ID)?.takeIf { it.isNotBlank() } ?: return
             val itemType = intent.getStringExtra(EXTRA_SHARED_ITEM_TYPE) ?: SharedCompletionMatcher.ITEM_TYPE_TASK
-            val targetStatus = intent.getStringExtra(EXTRA_SHARED_TARGET_STATUS)
 
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val app = context.applicationContext as MaruzKalmaApp
                     val todayKey = DateKeyProvider.todayKey()
+                    val prefs = app.container.preferencesRepository.getPreferencesOnce()
+                    val myUid = prefs.supabaseConfig.userId
+                    val targetStatus = when (clickKind) {
+                        CLICK_SHARED_TOGGLE_DONE -> {
+                            val dateKey = SharedCompletionMatcher.completionDateFor(itemType, todayKey)
+                            val myRow = app.container.socialRepository.socialState.value.sharedCompletions
+                                .lastOrNull { it.itemId == itemId && it.userId == myUid && it.completionDate == dateKey }
+                            val currentStatus = SharedCompletionMatcher.parseStatus(myRow?.status)
+                            SharedCompletionMatcher.nextStatusForPrimaryToggle(currentStatus)
+                        }
+                        CLICK_SHARED_SKIP -> SharedCompletionMatcher.nextStatusForExplicitSkip()
+                        else -> intent.getStringExtra(EXTRA_SHARED_TARGET_STATUS)
+                    }
                     val res = app.container.socialRepository.setOwnCompletionStatus(
                         itemId = itemId,
                         itemType = itemType,
@@ -126,8 +138,7 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
                         status = targetStatus
                     )
                     if (res.isSuccess) {
-                        val prefs = app.container.preferencesRepository.getPreferencesOnce()
-                        val myUid = prefs.supabaseConfig.userId
+                        app.container.socialRepository.touchLastActiveDebounced()
                         if (prefs.supabaseConfig.isAuthenticated && myUid.isNotBlank()) {
                             val tasksById = app.container.exposureRepository.getActiveTasksOnce().associateBy { it.id }
                             val todayLogs = app.container.database.taskLogDao().getLogsForDateOnce(todayKey)
@@ -161,6 +172,8 @@ abstract class BaseDoableWidgetProvider : AppWidgetProvider() {
         const val EXTRA_SHARED_ITEM_TYPE = "extra_shared_item_type"
         const val EXTRA_SHARED_TARGET_STATUS = "extra_shared_target_status"
         const val CLICK_TOGGLE_TASK = "toggle_task"
+        const val CLICK_SHARED_TOGGLE_DONE = "shared_toggle_done"
+        const val CLICK_SHARED_SKIP = "shared_skip"
         const val CLICK_SHARED_STATUS = "shared_status"
         const val CLICK_OPEN_APP = "open_app"
     }

@@ -375,7 +375,17 @@ fun SettingsScreen(
                 var sbPassword by remember { mutableStateOf("") }
                 var passwordVisible by remember { mutableStateOf(false) }
                 var otpCode by remember(state.pendingOtpEmail) { mutableStateOf("") }
+                var isRecoveryEmailPromptOpen by remember { mutableStateOf(false) }
+                var recoveryCode by remember(state.pendingRecoveryEmail) { mutableStateOf("") }
+                var recoveryNewPassword by remember(state.pendingRecoveryEmail) { mutableStateOf("") }
+                var recoveryPasswordVisible by remember { mutableStateOf(false) }
                 var friendCodeInput by remember { mutableStateOf("") }
+
+                LaunchedEffect(state.pendingRecoveryEmail) {
+                    if (state.pendingRecoveryEmail != null) {
+                        isRecoveryEmailPromptOpen = false
+                    }
+                }
 
                 SettingsSectionCard(
                     title = "Hesap ve Arkadaşlar",
@@ -383,6 +393,7 @@ fun SettingsScreen(
                 ) {
                     if (!state.supabaseConfig.isAuthenticated) {
                         val pendingEmail = state.pendingOtpEmail
+                        val pendingRecoveryEmail = state.pendingRecoveryEmail
                         if (pendingEmail != null) {
                             Text(
                                 text = "$pendingEmail adresine gelen 6 haneli doğrulama kodunu gir.",
@@ -455,6 +466,154 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                        } else if (pendingRecoveryEmail != null) {
+                            Text(
+                                text = "$pendingRecoveryEmail adresine gelen 6 haneli kodu ve yeni şifreni gir.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tactile.onSurface
+                            )
+
+                            OutlinedTextField(
+                                value = recoveryCode,
+                                onValueChange = { raw ->
+                                    recoveryCode = raw.filter { it.isDigit() }.take(6)
+                                },
+                                label = { Text("6 Haneli Sıfırlama Kodu") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = recoveryNewPassword,
+                                onValueChange = { recoveryNewPassword = it },
+                                label = { Text("Yeni Şifre (en az 6 karakter)") },
+                                singleLine = true,
+                                visualTransformation = if (recoveryPasswordVisible) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { recoveryPasswordVisible = !recoveryPasswordVisible }) {
+                                        Icon(
+                                            imageVector = if (recoveryPasswordVisible) {
+                                                Icons.Outlined.VisibilityOff
+                                            } else {
+                                                Icons.Outlined.Visibility
+                                            },
+                                            contentDescription = if (recoveryPasswordVisible) "Şifreyi gizle" else "Şifreyi göster",
+                                            tint = tactile.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            TactileButton(
+                                onClick = {
+                                    viewModel.completePasswordRecovery(
+                                        code = recoveryCode,
+                                        newPassword = recoveryNewPassword
+                                    )
+                                },
+                                enabled = !state.isBusy && recoveryCode.length == 6 && recoveryNewPassword.length >= 6,
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Şifreyi Güncelle ve Giriş Yap",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val resendLabel = if (state.recoveryResendCountdownSec > 0) {
+                                    "Tekrar Gönder (${state.recoveryResendCountdownSec} sn)"
+                                } else {
+                                    "Kodu Tekrar Gönder"
+                                }
+                                TactileButton(
+                                    onClick = viewModel::resendPasswordRecoveryCode,
+                                    enabled = !state.isBusy && state.recoveryResendCountdownSec == 0,
+                                    variant = TactileButtonVariant.SECONDARY,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = resendLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tactile.onSurface
+                                    )
+                                }
+
+                                TactileButton(
+                                    onClick = {
+                                        recoveryCode = ""
+                                        recoveryNewPassword = ""
+                                        viewModel.cancelPasswordRecovery()
+                                    },
+                                    enabled = !state.isBusy,
+                                    variant = TactileButtonVariant.GHOST
+                                ) {
+                                    Text(
+                                        text = "Geri",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tactile.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else if (isRecoveryEmailPromptOpen) {
+                            Text(
+                                text = "Şifre Sıfırlama · E-posta adresine 6 haneli doğrulama kodu göndereceğiz.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tactile.onSurface
+                            )
+
+                            OutlinedTextField(
+                                value = sbEmail,
+                                onValueChange = { sbEmail = it },
+                                label = { Text("E-posta") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            TactileButton(
+                                onClick = { viewModel.requestPasswordRecovery(sbEmail) },
+                                enabled = !state.isBusy && sbEmail.isNotBlank(),
+                                variant = TactileButtonVariant.ACCENT,
+                                accentFillOverride = semantic.amberFill,
+                                accentEdgeOverride = semantic.amberEdge,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Doğrulama Kodu Gönder",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.onAmber
+                                )
+                            }
+
+                            TactileButton(
+                                onClick = { isRecoveryEmailPromptOpen = false },
+                                enabled = !state.isBusy,
+                                variant = TactileButtonVariant.GHOST,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Geri",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tactile.onSurfaceVariant
+                                )
+                            }
                         } else {
                             TactileSegmentedControl(
                                 options = AuthTabMode.entries,
@@ -526,6 +685,23 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = semantic.onAmber
                                     )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { isRecoveryEmailPromptOpen = true },
+                                        enabled = !state.isBusy
+                                    ) {
+                                        Text(
+                                            text = "Şifremi Unuttum",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tactile.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             } else {
                                 TactileButton(

@@ -2861,7 +2861,7 @@ const TaskListSection: React.FC<{
   const handledShared = sharedItems.filter(
     (s) =>
       s.myHandled &&
-      (s.item.itemType === "routine" || !s.myLoggedDateKey || s.myLoggedDateKey === today)
+      (s.item.itemType === "routine" || s.myLoggedDateKey === today)
   );
   const accentBtnClass = sharedAccent === "routines" ? "routines" : "tasks";
   const onAccentColor = sharedAccent === "routines" ? "var(--on-routines)" : "var(--on-tasks)";

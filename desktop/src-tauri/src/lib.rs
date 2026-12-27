@@ -2760,6 +2760,7 @@ fn spawn_background_loops(app: AppHandle) {
         let runtime = app_sched.state::<AppRuntime>();
         let mut focus_interval = tokio::time::interval(std::time::Duration::from_secs(1));
         let mut tick_count: u64 = 0;
+        let mut last_widget_date = today_date_key();
 
         loop {
             focus_interval.tick().await;
@@ -2817,6 +2818,11 @@ fn spawn_background_loops(app: AppHandle) {
                 {
                     let mut s = runtime.state.lock().unwrap();
                     if execute_day_rollover(&mut s, &date_key, now_ms) {
+                        state_changed = true;
+                    }
+                    // Yerel tarih değiştiyse (uyku sonrası dahil) widget snapshot'ı yeniden oluştur
+                    if last_widget_date != date_key {
+                        last_widget_date = date_key.clone();
                         state_changed = true;
                     }
 

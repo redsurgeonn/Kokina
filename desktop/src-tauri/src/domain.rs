@@ -783,6 +783,26 @@ pub fn resolve_shared_items(
     out
 }
 
+/// Popover `handledShared` kuralı ile aynı: önceki günde işlenmiş (done/skipped) ortak görev gizlenir.
+/// Tarih bilgisi hiç olmayan işlenmiş ortak görev de takılı kalmaması için gizlenir.
+pub fn is_shared_item_visible_today(shared: &ResolvedSharedItem, local_today: &str) -> bool {
+    if !shared.my_handled {
+        return true;
+    }
+    if normalize_shared_item_type(&shared.item.item_type) == SHARED_ITEM_TYPE_ROUTINE {
+        return true;
+    }
+    let logged = shared.my_logged_date_key.trim();
+    !logged.is_empty() && logged == local_today
+}
+
+/// Önceki günlerde tamamlanmış tek seferlik kişisel görev (gün devri arşivlemesi gecikse de) gizlenir.
+pub fn is_personal_one_time_stale(logs: &[TaskLogDto], task_id: i64, local_today: &str) -> bool {
+    logs.iter().any(|l| {
+        l.task_id == task_id && l.status == LogStatus::Completed && l.date_key.as_str() < local_today
+    })
+}
+
 pub fn set_local_shared_status(
     completions: &mut Vec<SharedCompletionRecord>,
     item_id: &str,

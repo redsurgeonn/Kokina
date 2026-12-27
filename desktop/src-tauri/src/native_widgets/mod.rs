@@ -4,7 +4,8 @@ pub mod layout;
 mod win32_d2d;
 
 use crate::domain::{
-    resolve_shared_items, today_date_key, SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK,
+    is_personal_one_time_stale, is_shared_item_visible_today, resolve_shared_items,
+    today_date_key, SHARED_ITEM_TYPE_ROUTINE, SHARED_ITEM_TYPE_TASK,
 };
 use crate::models::{DesktopLocalState, LogStatus, TaskType, ThemeMode, WidgetLayerMode};
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,14 @@ pub struct SharedWidgetSnapshots {
 pub fn build_snapshots_from_state(
     state: &DesktopLocalState,
 ) -> (NativeWidgetSnapshot, NativeWidgetSnapshot) {
-    let today = today_date_key();
+    build_snapshots_for_date(state, &today_date_key())
+}
+
+pub fn build_snapshots_for_date(
+    state: &DesktopLocalState,
+    today: &str,
+) -> (NativeWidgetSnapshot, NativeWidgetSnapshot) {
+    let today = today.to_string();
     let is_off_day = state.payload.preferences.is_off_day_mode;
     let theme = state.payload.preferences.theme_mode;
 
@@ -97,6 +105,9 @@ pub fn build_snapshots_from_state(
     if state.supabase_config.is_authenticated() {
         let uid = &state.supabase_config.user_id;
         for shared in resolve_shared_items(&state.social, uid, SHARED_ITEM_TYPE_TASK, &today) {
+            if !is_shared_item_visible_today(&shared, &today) {
+                continue;
+            }
             task_rows.push(NativeWidgetRow {
                 task_id: 0,
                 title: shared.item.title,
@@ -135,6 +146,9 @@ pub fn build_snapshots_from_state(
         let skipped = skipped_today.contains(&task.id);
         match task.task_type {
             TaskType::OneTime => {
+                if is_personal_one_time_stale(&state.payload.task_logs, task.id, &today) {
+                    continue;
+                }
                 task_rows.push(NativeWidgetRow {
                     task_id: task.id,
                     title: task.title.clone(),
@@ -253,8 +267,121 @@ mod tests {
     };
     use crate::models::{
         FriendshipRecord, SharedCompletionRecord, SharedItemRecord, SupabaseConfig, TaskDto,
-        UserProfile,
+        TaskLogDto, UserProfile,
     };
+
+    fn authed_state_with_shared_task(logged: &str, status: &str) -> DesktopLocalState {
+        let mut state = DesktopLocalState::default();
+        state.supabase_config = SupabaseConfig {
+            project_url: "https://example.supabase.co".to_string(),
+            publishable_key: "k".to_string(),
+            user_id: "u1".to_string(),
+            access_token: "jwt".to_string(),
+            ..Default::default()
+        };
+        state.social.friendships.push(FriendshipRecord {
+            id: "f1".to_string(),
+            requester_id: "u1".to_string(),
+            addressee_id: "u2".to_string(),
+            status: "accepted".to_string(),
+            created_at: String::new(),
+        });
+        state.social.shared_items.push(SharedItemRecord {
+            id: "st1".to_string(),
+            owner_id: "u1".to_string(),
+            partner_id: "u2".to_string(),
+            friendship_id: "f1".to_string(),
+            title: "Eski ortak".to_string(),
+            item_type: SHARED_ITEM_TYPE_TASK.to_string(),
+            is_archived: false,
+            created_at: String::new(),
+        });
+        for uid in ["u1", "u2"] {
+            state.social.shared_completions.push(SharedCompletionRecord {
+                id: format!("c-{uid}"),
+                item_id: "st1".to_string(),
+                user_id: uid.to_string(),
+                completion_date: SHARED_TASK_SENTINEL_DATE.to_string(),
+                status: status.to_string(),
+                logged_date_key: logged.to_string(),
+            });
+        }
+        state
+    }
+
+    fn one_time(id: i64) -> TaskDto {
+        TaskDto {
+            id,
+            title: format!("G{id}"),
+            task_type: TaskType::OneTime,
+            resistance_score: 5,
+            smallest_first_step: None,
+            is_off_day_task: false,
+            is_weekly_focus: false,
+            is_archived: false,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn log(id: i64, task_id: i64, date: &str, task_type: TaskType) -> TaskLogDto {
+        TaskLogDto {
+            id,
+            task_id,
+            task_title_snapshot: String::new(),
+            task_type_snapshot: task_type,
+            date_key: date.to_string(),
+            status: LogStatus::Completed,
+            pre_tension_score: Some(5),
+            post_difficulty_score: Some(3),
+            used_timer_minutes: None,
+            skip_reason: None,
+            logged_at: 1,
+        }
+    }
+
+    #[test]
+    fn previous_day_completed_personal_task_is_hidden_from_tasks_widget() {
+        let mut state = DesktopLocalState::default();
+        state.payload.tasks.push(one_time(1));
+        state.payload.tasks.push(one_time(2));
+        state.payload.task_logs.push(log(1, 1, "2026-12-26", TaskType::OneTime));
+        state.payload.task_logs.push(log(2, 2, "2026-12-27", TaskType::OneTime));
+        let (tasks, _) = build_snapshots_for_date(&state, "2026-12-27");
+        assert_eq!(tasks.rows.len(), 1);
+        assert_eq!(tasks.rows[0].task_id, 2);
+        assert!(tasks.rows[0].completed);
+    }
+
+    #[test]
+    fn previous_day_completed_shared_task_is_hidden_from_tasks_widget() {
+        let state = authed_state_with_shared_task("2026-12-26", SHARED_STATUS_DONE);
+        let (tasks, _) = build_snapshots_for_date(&state, "2026-12-27");
+        assert!(tasks.rows.is_empty());
+        let (tasks_same_day, _) = build_snapshots_for_date(&state, "2026-12-26");
+        assert_eq!(tasks_same_day.rows.len(), 1);
+        let missing = authed_state_with_shared_task("", SHARED_STATUS_DONE);
+        let (tasks_missing, _) = build_snapshots_for_date(&missing, "2026-12-27");
+        assert!(tasks_missing.rows.is_empty());
+    }
+
+    #[test]
+    fn date_rollover_drops_old_done_tasks_and_resets_routines() {
+        let mut state = DesktopLocalState::default();
+        let mut routine = one_time(5);
+        routine.task_type = TaskType::DailyRoutine;
+        state.payload.tasks.push(one_time(1));
+        state.payload.tasks.push(routine);
+        state.payload.task_logs.push(log(1, 1, "2026-12-26", TaskType::OneTime));
+        state.payload.task_logs.push(log(2, 5, "2026-12-26", TaskType::DailyRoutine));
+        let (t0, r0) = build_snapshots_for_date(&state, "2026-12-26");
+        assert!(t0.rows[0].completed);
+        assert!(r0.rows[0].completed);
+        let (t1, r1) = build_snapshots_for_date(&state, "2026-12-27");
+        assert!(t1.rows.is_empty());
+        assert_eq!(r1.rows.len(), 1);
+        assert!(!r1.rows[0].completed);
+    }
 
     #[test]
     fn widget_snapshot_includes_shared_items_and_grows_dynamic_height() {
